@@ -245,7 +245,8 @@ end
 """
     plot_group_elasticities(stats_df::DataFrame; save_path=nothing)
 
-Bar chart of own-price, within-group cross, and across-group cross elasticities by group.
+Bar chart of the pooled mean own-price, within-group cross, and across-group cross elasticities
+by group.
 
 # Arguments
 - `stats_df`: Output from `elasticity_stats()`.
@@ -258,7 +259,7 @@ function plot_group_elasticities(stats_df::DataFrame; save_path=nothing)
     K = nrow(stats_df)
     group_labels = ["Group $k" for k in stats_df.group]
 
-    own = stats_df.own_elasticity
+    own = stats_df.own_mean
     within = stats_df.within_cross
     across = stats_df.across_cross
 

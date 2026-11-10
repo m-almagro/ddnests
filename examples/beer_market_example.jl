@@ -194,15 +194,17 @@ println("\nPrice coefficient  — OLS : $β_p_ols  |  IV ($(result.estimation.iv
 println("\nElasticity statistics by group:")
 println(result.elasticity_stats)
 
-agg_w = vec(mean(shares, dims=2))
-agg = aggregate_elasticities(result.elasticity_matrix,
-    result.classifications[findfirst(c -> c.k == K_star,
-        result.classifications)].groups,
-    agg_w)
-@printf("\nAggregate own-price  elasticity : %.4f  (s.d. %.4f)\n",
-    agg.own_mean, agg.own_sd)
-@printf("Aggregate cross-price elasticity : %.6f  (s.d. %.6f)\n",
-    agg.cross_mean, agg.cross_sd)
+agg = aggregate_elasticities(result.elasticity_summary)
+@printf("\nOwn-price elasticity across %d products (Nevo): median %.4f, mean %.4f (s.d. %.4f)\n",
+    agg.own_n, agg.own_median, agg.own_mean, agg.own_sd)
+@printf("Pooled over %d product-market cells (Miller-Weinberg): median %.4f, mean %.4f (s.d. %.4f)\n",
+    agg.pooled_own_n, agg.pooled_own_median, agg.pooled_own_mean, agg.pooled_own_sd)
+@printf("Cross-price elasticity, within nest : mean %.6f  (s.d. %.6f, n = %d)\n",
+    agg.within_mean, agg.within_sd, agg.within_n)
+@printf("Cross-price elasticity, across nests: mean %.6f  (s.d. %.6f, n = %d)\n",
+    agg.across_mean, agg.across_sd, agg.across_n)
+println("\nBlock matrix of mean cross elasticities over pairs (row: nest of j, column: nest of i):")
+println(block_elasticity_dataframe(result.elasticity_summary))
 
 # --- Elbow summary ---
 println("\nElbow selection:")

@@ -141,12 +141,11 @@ println("\n[5/6] Computing elasticities...")
 price_idx = findfirst(==("price"), estimation.coef_names)
 beta_price = estimation.beta_IV[price_idx]
 
-elas_mat = compute_elasticities(data.shares, cr_star.groups, beta_price,
-                                estimation.sigma, J, M)
-
-weights = vec(mean(shares, dims=2))
-elas_stats_df = elasticity_stats(elas_mat, cr_star.groups, weights)
-agg = aggregate_elasticities(elas_mat, cr_star.groups, weights)
+summary = elasticity_summary(data.shares, cr_star.groups, beta_price,
+                             estimation.sigma, J, M)
+elas_mat = summary.mat
+elas_stats_df = elasticity_stats(summary)
+agg = aggregate_elasticities(summary)
 
 # --------------------------------------------------------------------------
 # 6. Display results and compare with paper
@@ -199,8 +198,10 @@ for k in 1:K_star
 end
 
 println("\n  Elasticity statistics:")
-@printf("    Mean own-price:   %.4f (paper: -3.561)\n", agg.own_mean)
-@printf("    Mean cross-price: %.6f (paper: 0.011)\n", agg.cross_mean)
+@printf("    Own-price across products (Nevo): median %.4f, mean %.4f (s.d. %.4f) (paper: median -1.235, mean -3.554)\n", agg.own_median, agg.own_mean, agg.own_sd)
+@printf("    Own-price, pooled cells (Miller-Weinberg): median %.4f, mean %.4f\n", agg.pooled_own_median, agg.pooled_own_mean)
+@printf("    Cross-price, within nest : mean %.6f (s.d. %.6f) (paper: 0.008)\n", agg.within_mean, agg.within_sd)
+@printf("    Cross-price, across nests: mean %.6f (s.d. %.6f)\n", agg.across_mean, agg.across_sd)
 
 println("\n  Validation checks:")
 println("    All σ ∈ (0,1): ", all(0 .< estimation.sigma .< 1))

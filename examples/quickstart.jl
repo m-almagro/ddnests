@@ -120,13 +120,13 @@ println("IV specification: $(result.estimation.iv_spec)")
 println("\nElasticity statistics by group:")
 println(result.elasticity_stats)
 
-agg = aggregate_elasticities(result.elasticity_matrix,
-    result.classifications[findfirst(c -> c.k == result.optimal_k, result.classifications)].groups,
-    vec(mean(result.data.shares, dims=2)))
-println("\nAggregate elasticities:")
-println("  Own-price (mean): $(round(agg.own_mean, digits=4))")
-println("  Own-price (sd):   $(round(agg.own_sd, digits=4))")
-println("  Cross-price (mean): $(round(agg.cross_mean, digits=6))")
+agg = aggregate_elasticities(result.elasticity_summary)
+println("\nAggregate elasticities (across products; each averaged over its markets):")
+println("  Own-price (median): $(round(agg.own_median, digits=4))")
+println("  Own-price (mean):   $(round(agg.own_mean, digits=4))")
+println("  Own-price (sd):     $(round(agg.own_sd, digits=4))")
+println("  Cross-price, within nest (mean):  $(round(agg.within_mean, digits=6))")
+println("  Cross-price, across nests (mean): $(round(agg.across_mean, digits=6))")
 
 # --------------------------------------------------------------------------
 # Step 4: Generate plots

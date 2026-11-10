@@ -5,200 +5,228 @@
 using LinearAlgebra, Statistics, DataFrames
 
 """
-    compute_elasticities(shares::Matrix{Float64}, gi::Matrix{Int}, beta_price::Float64,
-                         sigma::Vector{Float64}, J::Int, M::Int)
+    elasticity_summary(shares::Matrix{Float64}, gi::AbstractMatrix, beta_price::Float64,
+                       sigma::Vector{Float64}, J::Int, M::Int)
 
-Compute the J × J mean elasticity matrix for a nested logit model.
+Compute the market-by-market nested-logit elasticity matrices and summarize them.
 
-Uses the nested logit elasticity formulas:
+For every market `m` the J × J matrix `E_m[j,i] = ∂log s_jm / ∂log p_im` is computed from the
+market-`m` shares and within-nest shares:
 
-**Own-price elasticity** (product j with respect to its own price):
+**Own-price** (product j with respect to its own price):
 
-    ε_{jj} = (β_p / σ_g) * p_j * [1 - σ_g * s_j - (1 - σ_g) * s_{j|g}]
+    E_m[j,j] = (β_p / σ_g) * [1 - σ_g * s_jm - (1 - σ_g) * s_{j|g,m}]
 
-**Cross-price elasticity** (product j with respect to price of product i in same nest):
+**Cross-price**, i in the same nest g as j:
 
-    ε_{ji} = β_p * p_i * [(1 - 1/σ_g) * s_{i|g} - s_i]   if i,j in same group g
+    E_m[j,i] = β_p * [(1 - 1/σ_g) * s_{i|g,m} - s_im]
 
-**Cross-price elasticity** (product j with respect to price of product i in different nest):
+**Cross-price**, i in a different nest:
 
-    ε_{ji} = -β_p * p_i * s_i                               if i,j in different groups
+    E_m[j,i] = -β_p * s_im
 
-The function returns the mean across non-zero markets for each product pair.
+Prices enter utility in logs, so these are elasticities with respect to log price.
 
-# Arguments
-- `shares`: Market share matrix (J × M).
-- `gi`: Group indicator matrix (J × K).
-- `beta_price`: Price coefficient (β_p), typically negative.
-- `sigma`: Nesting parameters vector (K × 1), each σ_k ∈ (0, 1).
-- `J`: Number of products.
-- `M`: Number of markets.
+Following Nevo (2001), each entry is first averaged across the markets in which both products
+are sold (unweighted), giving the J × J matrix `mat` (0 when there is no common market). The
+reported statistics are then taken across products and across ordered pairs of products,
+without weights:
+- own    : median, mean and SD of `mat[j,j]` over products sold in at least one market;
+- within : mean and SD of `mat[j,i]` over ordered pairs i ≠ j in the same nest with a common market;
+- across : mean and SD of `mat[j,i]` over ordered pairs in different nests with a common market.
+
+The alternative of Miller and Weinberg (2017), which pools all product–market cells, is also
+returned under the `pooled_` names. It weights each product by the number of markets in which it
+is sold, so the two means differ when market coverage differs across nests.
+
+This mirrors `elasticity_summary()` in the replication pipeline (code/julia/MC_functions.jl).
 
 # Returns
-- `Matrix{Float64}`: J × J mean elasticity matrix.
+A `NamedTuple` with fields
+- `mat`: J × J matrix of elasticities averaged over common markets.
+- `n_common`: J × J matrix with the number of markets in which both products are sold.
+- `nest_of`, `sold`: nest index of each product; whether the product is sold in some market.
+- `own_prod`: J-vector of product-level own elasticities (`diag(mat)`).
+- `own_median`, `own_mean`, `own_sd`, `own_n`.
+- `within_mean`, `within_sd`, `within_n`; `across_mean`, `across_sd`, `across_n`.
+- `block_mean`, `block_n`: K × K mean cross elasticity over pairs by (nest of j, nest of i).
+- `pooled_own_median`, `pooled_own_mean`, `pooled_own_sd`, `pooled_own_n`,
+  `pooled_within_mean`, `pooled_within_sd`, `pooled_across_mean`, `pooled_across_sd`.
+The SDs are standard deviations across products, pairs or cells (dispersion), not standard errors.
 """
-function compute_elasticities(shares::Matrix{Float64}, gi::Matrix{Int}, beta_price::Float64,
-                              sigma::Vector{Float64}, J::Int, M::Int)
+function elasticity_summary(shares::Matrix{Float64}, gi::AbstractMatrix, beta_price::Float64,
+                            sigma::Vector{Float64}, J::Int, M::Int)
     K = size(gi, 2)
 
-    # Conditional probabilities: s_{j|g} = s_j / Σ_{i∈g} s_i
-    cond_prob_mat = zeros(J, M)
-    for m in 1:M
-        for k in 1:K
-            products_in_k = findall(==(1), gi[:, k])
-            group_share = sum(shares[products_in_k, m])
-            for j in products_in_k
-                if group_share > 0
-                    cond_prob_mat[j, m] = shares[j, m] / group_share
-                end
-            end
-        end
-    end
+    # Within-nest shares s_{j|k,m} = s_jm / Σ_{i∈k} s_im (0 when the nest has no sales in m)
+    nest_share = gi' * shares                       # K × M
+    denom = gi * nest_share                         # J × M, nest share of product j's nest
+    cond_prob_mat = [d > 0 ? s / d : 0.0 for (s, d) in zip(shares, denom)]
 
-    # σ vector for each product
-    sigma_vec = gi * sigma  # J × 1
+    sigma_vec = gi * sigma                          # J
+    present = shares .> 0                           # J × M
+    same_nest = gi * gi'                            # J × J
+    nest_of = [findfirst(==(1), gi[j, :]) for j in 1:J]
+    members = [findall(gi[:, k] .== 1) for k in 1:K]
 
-    elasticity = zeros(J, J, M)
+    mat = zeros(J, J)
+    n_common = zeros(Int, J, J)
+    own_cells = Float64[]; sizehint!(own_cells, J * M)
+    pooled_sum = zeros(K, K); pooled_sumsq = zeros(K, K); pooled_n = zeros(Int, K, K)
 
     for j in 1:J
+        kj = nest_of[j]
+        E_j = (((1 .- 1 ./ sigma_vec) .* same_nest[:, j]) .* cond_prob_mat .- shares) .* beta_price
         sigma_j = sigma_vec[j]
-        for m in 1:M
-            # Own-price elasticity
-            elasticity[j, j, m] = (1.0 / sigma_j) *
-                (1.0 - sigma_j * shares[j, m] - (1.0 - sigma_j) * cond_prob_mat[j, m]) * beta_price
-        end
+        E_j[j, :] = (1 / sigma_j) .* (1 .- sigma_j .* shares[j, :] .- (1 - sigma_j) .* cond_prob_mat[j, :]) .* beta_price
 
-        # Cross-price elasticities
-        gi_j = gi[j, :]
-        for i in 1:J
-            i == j && continue
-            gi_i = gi[i, :]
-            sigma_i = sigma_vec[i]
-            same_group = dot(gi_i, gi_j) > 0
+        both = present .& present[j, :]'            # J × M, both j and i sold in m
+        num = sum(E_j .* both, dims=2)
+        den = vec(sum(both, dims=2))
+        mat[j, :] = [d > 0 ? n / d : 0.0 for (n, d) in zip(num, den)]
+        n_common[j, :] = den
 
-            for m in 1:M
-                if same_group
-                    elasticity[j, i, m] = ((1.0 - 1.0 / sigma_i) * cond_prob_mat[i, m] - shares[i, m]) * beta_price
-                else
-                    elasticity[j, i, m] = -shares[i, m] * beta_price
-                end
-            end
+        append!(own_cells, E_j[j, present[j, :]])
+        both[j, :] .= false
+        for l in 1:K
+            rows_l = members[l]
+            vals = E_j[rows_l, :][both[rows_l, :]]
+            pooled_sum[kj, l] += sum(vals)
+            pooled_sumsq[kj, l] += sum(abs2, vals)
+            pooled_n[kj, l] += length(vals)
         end
     end
 
-    # Mean across non-zero markets
-    mean_elasticity = zeros(J, J)
-    for i in 1:J
-        for j in 1:J
-            vals = elasticity[i, j, :]
-            vals_nz = vals[vals .!= 0]
-            mean_elasticity[i, j] = isempty(vals_nz) ? 0.0 : mean(vals_nz)
-        end
-    end
+    # Product-level statistics (Nevo convention)
+    sold = [n_common[j, j] > 0 for j in 1:J]
+    own_prod = [mat[j, j] for j in 1:J]
+    own_vals = own_prod[sold]
+    offdiag = .!(Matrix{Bool}(I, J, J))
+    has_common = n_common .> 0
+    within_mask = (same_nest .== 1) .& offdiag .& has_common
+    across_mask = (same_nest .== 0) .& has_common
+    stats(v) = isempty(v) ? (NaN, NaN, 0) : (mean(v), std(v, corrected=false), length(v))
+    within_mean, within_sd, within_n = stats(mat[within_mask])
+    across_mean, across_sd, across_n = stats(mat[across_mask])
+    block_mean = [begin
+                      msk = has_common[members[k], members[l]]
+                      if k == l
+                          msk = msk .& offdiag[members[k], members[l]]
+                      end
+                      v = mat[members[k], members[l]][msk]
+                      isempty(v) ? NaN : mean(v)
+                  end for k in 1:K, l in 1:K]
+    block_n = [begin
+                   msk = has_common[members[k], members[l]]
+                   k == l ? count(msk .& offdiag[members[k], members[l]]) : count(msk)
+               end for k in 1:K, l in 1:K]
 
-    return mean_elasticity
+    # Pooled statistics (Miller–Weinberg convention)
+    pooled(s, s2, n) = n > 0 ? (s / n, sqrt(max(s2 / n - (s / n)^2, 0.0))) : (NaN, NaN)
+    diag_idx = [(k, k) for k in 1:K]
+    off_idx = [(k, l) for k in 1:K for l in 1:K if k != l]
+    p_within_mean, p_within_sd = pooled(sum(pooled_sum[k, l] for (k, l) in diag_idx),
+                                        sum(pooled_sumsq[k, l] for (k, l) in diag_idx),
+                                        sum(pooled_n[k, l] for (k, l) in diag_idx))
+    p_across_mean, p_across_sd = pooled(sum(pooled_sum[k, l] for (k, l) in off_idx),
+                                        sum(pooled_sumsq[k, l] for (k, l) in off_idx),
+                                        sum(pooled_n[k, l] for (k, l) in off_idx))
+
+    own_stat(f) = isempty(own_vals) ? NaN : f(own_vals)
+    cell_stat(f) = isempty(own_cells) ? NaN : f(own_cells)
+    return (mat=mat, n_common=n_common, nest_of=nest_of, sold=sold,
+            own_prod=own_prod,
+            own_median=own_stat(median), own_mean=own_stat(mean),
+            own_sd=own_stat(v -> std(v, corrected=false)), own_n=length(own_vals),
+            within_mean=within_mean, within_sd=within_sd, within_n=within_n,
+            across_mean=across_mean, across_sd=across_sd, across_n=across_n,
+            block_mean=block_mean, block_n=block_n,
+            pooled_own_median=cell_stat(median), pooled_own_mean=cell_stat(mean),
+            pooled_own_sd=cell_stat(v -> std(v, corrected=false)), pooled_own_n=length(own_cells),
+            pooled_within_mean=p_within_mean, pooled_within_sd=p_within_sd,
+            pooled_across_mean=p_across_mean, pooled_across_sd=p_across_sd)
 end
 
 """
-    elasticity_stats(elas_mat::Matrix{Float64}, gi::Matrix{Int},
-                     weights::Vector{Float64})
+    compute_elasticities(shares::Matrix{Float64}, gi::AbstractMatrix, beta_price::Float64,
+                         sigma::Vector{Float64}, J::Int, M::Int)
 
-Compute per-group elasticity statistics: own-price, within-group cross, and across-group cross.
+J × J elasticity matrix; entry (j,i) is the unweighted mean of the market-level elasticity
+`∂log s_jm / ∂log p_im` over the markets in which both products are sold. See
+[`elasticity_summary`](@ref) for the formulas and the summary statistics.
+"""
+function compute_elasticities(shares::Matrix{Float64}, gi::AbstractMatrix, beta_price::Float64,
+                              sigma::Vector{Float64}, J::Int, M::Int)
+    return elasticity_summary(shares, gi, beta_price, sigma, J, M).mat
+end
 
-# Arguments
-- `elas_mat`: J × J elasticity matrix.
-- `gi`: Group indicator matrix (J × K).
-- `weights`: Product-level weights (e.g., market share or unit sales), length J.
+"""
+    elasticity_stats(summary::NamedTuple)
+
+Per-nest elasticity statistics from the output of [`elasticity_summary`](@ref), at the product
+level (each product's or pair's elasticity averaged across its markets first), without weights.
 
 # Returns
-- `DataFrame` with columns: `group`, `own_elasticity`, `within_cross`, `across_cross`, `n_products`.
+- `DataFrame` with columns `group`, `n_products`, `own_median`, `own_mean`, `own_sd`,
+  `within_cross` (mean over ordered pairs of distinct products in the nest), `across_cross`
+  (mean over pairs with the second product in another nest), `markets_per_product`.
 """
-function elasticity_stats(elas_mat::Matrix{Float64}, gi::Matrix{Int},
-                          weights::Vector{Float64})
-    K = size(gi, 2)
-    J = size(gi, 1)
-
+function elasticity_stats(summary::NamedTuple)
+    K = size(summary.block_mean, 1)
+    J = length(summary.nest_of)
     rows = []
-
-    for k in 1:K
-        idx = findall(==(1), gi[:, k])
-        n_k = length(idx)
-        w_k = weights[idx]
-        w_k_norm = w_k ./ sum(w_k)
-
-        # Own-price elasticities (weighted by product weight)
-        own_elas = [elas_mat[j, j] for j in idx]
-        own_mean = sum(own_elas .* w_k_norm)
-
-        # Within-group cross elasticities
-        within_cross_vals = Float64[]
-        within_cross_weights = Float64[]
-        for (ii, i) in enumerate(idx)
-            for (jj, j) in enumerate(idx)
-                i == j && continue
-                push!(within_cross_vals, elas_mat[i, j])
-                push!(within_cross_weights, w_k_norm[ii] * w_k_norm[jj])
-            end
-        end
-        within_cross = isempty(within_cross_vals) ? 0.0 :
-            sum(within_cross_vals .* within_cross_weights) / sum(within_cross_weights)
-
-        # Across-group cross elasticities
-        other_idx = findall(i -> gi[i, k] != 1, 1:J)
-        across_cross_vals = Float64[]
-        across_cross_weights = Float64[]
-        w_other = weights[other_idx]
-        w_other_norm = length(w_other) > 0 ? w_other ./ sum(w_other) : Float64[]
-        for (ii, i) in enumerate(idx)
-            for (jj, j) in enumerate(other_idx)
-                push!(across_cross_vals, elas_mat[i, j])
-                push!(across_cross_weights, w_k_norm[ii] * w_other_norm[jj])
-            end
-        end
-        across_cross = isempty(across_cross_vals) ? 0.0 :
-            sum(across_cross_vals .* across_cross_weights) / sum(across_cross_weights)
-
-        push!(rows, (group=k, own_elasticity=own_mean, within_cross=within_cross,
-                     across_cross=across_cross, n_products=n_k))
+    for g in 1:K
+        idx = [j for j in 1:J if summary.nest_of[j] == g && summary.sold[j]]
+        isempty(idx) && continue
+        own = summary.own_prod[idx]
+        others = [i for i in 1:J if summary.nest_of[i] != g]
+        sub = summary.mat[idx, others]
+        msk = summary.n_common[idx, others] .> 0
+        across = any(msk) ? mean(sub[msk]) : NaN
+        push!(rows, (group=g, n_products=length(idx),
+                     own_median=median(own), own_mean=mean(own), own_sd=std(own, corrected=false),
+                     within_cross=summary.block_mean[g, g], across_cross=across,
+                     markets_per_product=mean(summary.n_common[j, j] for j in idx)))
     end
-
     return DataFrame(rows)
 end
 
 """
-    aggregate_elasticities(elas_mat::Matrix{Float64}, gi::Matrix{Int},
-                           weights::Vector{Float64})
+    aggregate_elasticities(summary::NamedTuple)
 
-Compute overall weighted elasticity statistics across all groups.
+Overall elasticity statistics from the output of [`elasticity_summary`](@ref): product-level
+(Nevo convention) under the plain names, pooled product–market cells (Miller–Weinberg
+convention) under the `pooled_` names.
 
 # Returns
-- `NamedTuple` with `own_mean`, `own_sd`, `cross_mean`, `cross_sd`.
+- `NamedTuple` with `own_median`, `own_mean`, `own_sd`, `own_n`, `within_mean`, `within_sd`,
+  `within_n`, `across_mean`, `across_sd`, `across_n`, and the corresponding `pooled_*` fields.
+  SDs are standard deviations across products, pairs or cells (dispersion), not standard errors.
 """
-function aggregate_elasticities(elas_mat::Matrix{Float64}, gi::Matrix{Int},
-                                weights::Vector{Float64})
-    J = size(elas_mat, 1)
-    w_norm = weights ./ sum(weights)
+function aggregate_elasticities(summary::NamedTuple)
+    return (own_median=summary.own_median, own_mean=summary.own_mean, own_sd=summary.own_sd,
+            own_n=summary.own_n,
+            within_mean=summary.within_mean, within_sd=summary.within_sd, within_n=summary.within_n,
+            across_mean=summary.across_mean, across_sd=summary.across_sd, across_n=summary.across_n,
+            pooled_own_median=summary.pooled_own_median, pooled_own_mean=summary.pooled_own_mean,
+            pooled_own_sd=summary.pooled_own_sd, pooled_own_n=summary.pooled_own_n,
+            pooled_within_mean=summary.pooled_within_mean, pooled_within_sd=summary.pooled_within_sd,
+            pooled_across_mean=summary.pooled_across_mean, pooled_across_sd=summary.pooled_across_sd)
+end
 
-    # Own-price elasticities
-    own = [elas_mat[j, j] for j in 1:J]
-    own_mean = sum(own .* w_norm)
-    own_sd = sqrt(sum(w_norm .* (own .- own_mean).^2))
+"""
+    block_elasticity_dataframe(summary::NamedTuple)
 
-    # Cross-price elasticities (off-diagonal)
-    cross_vals = Float64[]
-    cross_w = Float64[]
-    for i in 1:J
-        for j in 1:J
-            i == j && continue
-            push!(cross_vals, elas_mat[i, j])
-            push!(cross_w, w_norm[i] * w_norm[j])
-        end
+K × K block matrix of mean cross elasticities over pairs as a DataFrame. Row: nest of the
+product whose demand responds; column `price_nest_l`: nest of the product whose price changes.
+"""
+function block_elasticity_dataframe(summary::NamedTuple)
+    K = size(summary.block_mean, 1)
+    df = DataFrame(nest_j=1:K)
+    for l in 1:K
+        df[!, Symbol("price_nest_$l")] = summary.block_mean[:, l]
     end
-    cw_sum = sum(cross_w)
-    cross_mean = sum(cross_vals .* cross_w) / cw_sum
-    cross_sd = sqrt(sum(cross_w .* (cross_vals .- cross_mean).^2) / cw_sum)
-
-    return (own_mean=own_mean, own_sd=own_sd, cross_mean=cross_mean, cross_sd=cross_sd)
+    return df
 end
 
 """

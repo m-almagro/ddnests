@@ -64,7 +64,7 @@ end
 """
     iv_2sls(Y, X, Z)
 
-Two-stage least squares with QR-based projection and robust standard errors.
+Two-stage least squares with QR-based projection and HC1 robust standard errors.
 Validated to match FixedEffectModels.reg() on the beer market data.
 """
 function iv_2sls(Y::Vector{Float64}, X::Matrix{Float64}, Z::Matrix{Float64})
@@ -89,11 +89,12 @@ function iv_2sls(Y::Vector{Float64}, X::Matrix{Float64}, Z::Matrix{Float64})
         pinv(Matrix(XhX)) * (X_hat' * Y)
     end
 
-    # Robust SEs (White/sandwich)
+    # Robust SEs (White/sandwich) with the HC1 small-sample correction N/(N-P), as in
+    # FixedEffectModels' Vcov.robust() used by the replication pipeline
     resid = Y - X * beta
     S = X_hat' * (resid.^2 .* X_hat)
     XhX_inv = try inv(cholesky(XhX)) catch; pinv(Matrix(XhX)) end
-    V = XhX_inv * S * XhX_inv
+    V = XhX_inv * S * XhX_inv .* (N / max(N - P, 1))
     se = sqrt.(abs.(diag(V)))
     return beta, se
 end

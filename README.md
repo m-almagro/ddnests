@@ -242,11 +242,24 @@ iv_2sls(Y, X, Z) -> (beta, se)
 #### Elasticities
 
 ```julia
+elasticity_summary(shares, gi, beta_price, sigma, J, M) -> NamedTuple
 compute_elasticities(shares, gi, beta_price, sigma, J, M) -> Matrix{Float64}
-elasticity_stats(elas_mat, gi, weights) -> DataFrame
-aggregate_elasticities(elas_mat, gi, weights) -> NamedTuple
+elasticity_stats(summary) -> DataFrame
+aggregate_elasticities(summary) -> NamedTuple
+block_elasticity_dataframe(summary) -> DataFrame
 elasticity_dataframe(elas_mat) -> DataFrame
 ```
+
+Elasticities are computed market by market from the nested-logit formulas. Following Nevo (2001), each product's own elasticity and each pair's cross elasticity are first averaged across the markets in which the product, or both products, are sold. The summary statistics are then taken across products (own: median, mean, SD) and across ordered pairs (cross within and across nests: mean, SD), without weights. The pooled product–market convention of Miller and Weinberg (2017) is also returned under `pooled_*` names; it weights each product by the number of markets in which it is sold. The SDs measure dispersion, not sampling uncertainty.
+
+- **`elasticity_summary`**: runs the market-by-market computation once and returns the J × J matrix together with the product-level and pooled statistics and the K × K block matrix of mean cross elasticities by (nest of j, nest of i).
+- **`compute_elasticities`**: the J × J matrix only; entry (j,i) is the unweighted mean over the markets in which both products are sold.
+- **`elasticity_stats`**: per-nest statistics: number of products, own-price median, mean and SD across the nest's products, within-nest and across-nest mean cross elasticities over pairs, mean number of markets per product.
+- **`aggregate_elasticities`**: overall statistics: own-price median, mean and SD across products; within- and across-nest cross means and SDs over pairs; the same under the pooled convention (`pooled_*`).
+- **`block_elasticity_dataframe`**: the K × K block matrix as a DataFrame.
+- **`elasticity_dataframe`**: converts the J × J matrix to a labeled DataFrame.
+
+`ddnl()` stores the summary in `result.elasticity_summary`, the J × J matrix in `result.elasticity_matrix` and the per-nest table in `result.elasticity_stats`.
 
 #### Balance Check
 

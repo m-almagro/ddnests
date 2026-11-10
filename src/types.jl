@@ -169,8 +169,13 @@ Complete output from the `ddnl()` pipeline.
 - `classifications::Vector{ClassificationResult}`: Classification results for each k in K_range.
 - `elbow::ElbowResult`: K-selection results.
 - `estimation::EstimationResult`: Second-step estimation at optimal k*.
-- `elasticity_matrix::Matrix{Float64}`: J×J mean elasticity matrix.
-- `elasticity_stats::DataFrames.DataFrame`: Per-group elasticity statistics.
+- `elasticity_matrix::Matrix{Float64}`: J×J matrix; entry (j,i) is the unweighted mean over the
+  markets in which both products are sold.
+- `elasticity_stats::DataFrames.DataFrame`: Per-nest elasticity statistics at the product level
+  (see `elasticity_stats`).
+- `elasticity_summary::NamedTuple`: Product-level statistics (own median, mean and SD; within-
+  and across-nest cross means and SDs; K×K block matrix) and the pooled product–market
+  statistics under `pooled_*`; see `elasticity_summary`.
 - `optimal_k::Int`: Selected number of groups.
 - `group_labels::Vector{Int}`: Final product-to-group assignments (J × 1).
 """
@@ -182,6 +187,7 @@ mutable struct DDNLResult
     estimation::EstimationResult
     elasticity_matrix::Matrix{Float64}
     elasticity_stats::DataFrames.DataFrame
+    elasticity_summary::NamedTuple
     optimal_k::Int
     group_labels::Vector{Int}
 end

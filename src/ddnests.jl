@@ -45,7 +45,8 @@ export find_elbow_chord, find_elbow_secondderiv, select_k, select_k_cv
 export second_step_estimate, ols_robust, iv_2sls
 
 # Elasticities
-export compute_elasticities, elasticity_stats, aggregate_elasticities, elasticity_dataframe
+export elasticity_summary, compute_elasticities, elasticity_stats, aggregate_elasticities,
+       block_elasticity_dataframe, elasticity_dataframe
 
 # Plotting
 export plot_elbow, plot_elasticity_heatmap, plot_group_elasticities
@@ -181,23 +182,27 @@ function _ddnl_run(data::DDNLData, opts::DDNLOptions)
     price_idx = findfirst(==("price"), estimation.coef_names)
     beta_price = estimation.beta_IV[price_idx]
 
-    elas_mat = compute_elasticities(data.shares, cr_star.groups, beta_price,
-                                    estimation.sigma, data.J, data.M)
+    # Market-by-market elasticities. Following Nevo (2001), each product's (pair's) elasticity
+    # is averaged across its markets first; statistics are then taken across products and pairs
+    # without weights. The pooled-cell convention of Miller and Weinberg (2017) is also returned
+    # (`pooled_*`). Same definitions as the replication pipeline.
+    summary = elasticity_summary(data.shares, cr_star.groups, beta_price,
+                                 estimation.sigma, data.J, data.M)
+    elas_mat = summary.mat
+    elas_stats_df = elasticity_stats(summary)
+    agg = aggregate_elasticities(summary)
 
-    # Weights: mean market share per product
-    weights = vec(mean(data.shares, dims=2))
-    elas_stats_df = elasticity_stats(elas_mat, cr_star.groups, weights)
-    agg = aggregate_elasticities(elas_mat, cr_star.groups, weights)
-
-    opts.verbose && println("  Mean own-price elasticity: $(round(agg.own_mean, digits=4))")
-    opts.verbose && println("  Mean cross-price elasticity: $(round(agg.cross_mean, digits=6))")
+    opts.verbose && println("  Own-price elasticity across $(agg.own_n) products: median $(round(agg.own_median, digits=4)), mean $(round(agg.own_mean, digits=4)) (sd $(round(agg.own_sd, digits=4)))")
+    opts.verbose && println("  Pooled over $(agg.pooled_own_n) product-market cells: median $(round(agg.pooled_own_median, digits=4)), mean $(round(agg.pooled_own_mean, digits=4))")
+    opts.verbose && println("  Mean cross-price elasticity, within nest: $(round(agg.within_mean, digits=6)) (sd $(round(agg.within_sd, digits=6)))")
+    opts.verbose && println("  Mean cross-price elasticity, across nests: $(round(agg.across_mean, digits=6)) (sd $(round(agg.across_sd, digits=6)))")
     opts.verbose && println("\n" * "=" ^ 60)
     opts.verbose && println("DDNL estimation complete.")
     opts.verbose && println("=" ^ 60)
 
     return DDNLResult(
         data, opts, classifications, elbow, estimation,
-        elas_mat, elas_stats_df, elbow.k_star, cr_star.group_labels
+        elas_mat, elas_stats_df, summary, elbow.k_star, cr_star.group_labels
     )
 end
 
