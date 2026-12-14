@@ -1,5 +1,6 @@
 # ============================================================================
 # quickstart.jl — Minimal working example of the ddnests.jl package
+# Developed by Milena Almagro and Juan Felipe Herrera.
 # ============================================================================
 #
 # This example generates synthetic market data and runs the full DDNL pipeline:
@@ -112,7 +113,8 @@ println("\n" * "=" ^ 60)
 println("RESULTS SUMMARY")
 println("=" ^ 60)
 
-println("\nOptimal number of groups: $(result.optimal_k)")
+println("\nPrice groups: G* = $(result.price_stage.G)")
+println("Optimal number of groups: $(result.optimal_k)")
 println("Group assignments: $(result.group_labels)")
 println("\nNesting parameters (σ):")
 for (k, s) in enumerate(result.estimation.sigma)

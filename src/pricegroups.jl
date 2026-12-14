@@ -1,5 +1,6 @@
 # ============================================================================
 # pricegroups.jl — Two-stage classifier with price groups (the paper's baseline)
+# Developed by Milena Almagro and Juan Felipe Herrera.
 #
 # Section 4.1 of the draft, (eq:proj)-(eq:class2):
 #
@@ -667,7 +668,7 @@ function elbow_candidates(k_vals::Vector{Int}, v::Vector{Float64})
     return k_chord, k_pct, dist
 end
 
-"Second difference elbow as written in Section 4.3.1: argmax of v(k+1) − 2v(k) + v(k−1)."
+"Diagnostic only, recorded as in the pipeline (`G_second_diff_paper` of cv_g_selection_pricegroups.csv): argmax of the plain second difference v(k+1) − 2v(k) + v(k−1). Not part of the rule; the paper's criterion is the percentage-drop elbow (`find_elbow_secondderiv`)."
 second_difference_elbow(kv, v) = kv[argmax([v[i+1] - 2v[i] + v[i-1] for i in 2:length(v)-1])+1]
 
 "Values ≥ 2, contiguous: the grid the elbow uses."

@@ -1,5 +1,6 @@
 # ============================================================================
 # types.jl — Core data structures for ddnests.jl
+# Developed by Milena Almagro and Juan Felipe Herrera.
 # ============================================================================
 
 """
@@ -173,7 +174,7 @@ Output from the distance-elbow k-selection procedure.
 
 # Fields
 - `k_chord::Int`: Optimal k via maximum perpendicular distance to chord.
-- `k_secondderiv::Int`: Optimal k via maximum second-derivative (deceleration).
+- `k_secondderiv::Int`: Percentage-drop elbow: the k maximising d(k) − d(k+1), d(k) = [v(k−1) − v(k)]/v(k−1) (`find_elbow_secondderiv`).
 - `k_star::Int`: Recommended k (validated against IV sigma constraints).
 - `ssr_by_k::Vector{Float64}`: SSR values indexed by k.
 - `k_values::Vector{Int}`: Corresponding k values.
@@ -202,7 +203,7 @@ Output from second-step nested logit estimation.
 - `sigma::Vector{Float64}`: Nesting parameters (one per group), transformed as `1 - coef`.
 - `sigma_se::Vector{Float64}`: Standard errors of nesting parameters.
 - `coef_names::Vector{String}`: Names of coefficients.
-- `iv_spec::Symbol`: IV specification used (`:price`, `:group`, `:full`).
+- `iv_spec::Symbol`: IV specification used (`:full`: price and within-nest share instruments).
 """
 mutable struct EstimationResult
     k::Int

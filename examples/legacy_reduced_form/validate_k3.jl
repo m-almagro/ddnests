@@ -1,5 +1,6 @@
 # ============================================================================
 # validate_k3.jl — Cross-validation: K=3 estimation against paper's Table A4
+# Developed by Milena Almagro and Juan Felipe Herrera.
 # ============================================================================
 #
 # Paper's Table A4 (K=3, IV specification):
@@ -18,7 +19,7 @@
 # ============================================================================
 
 using Pkg
-Pkg.activate(joinpath(@__DIR__, ".."))
+Pkg.activate(joinpath(@__DIR__, "..", ".."))
 
 using ddnests
 using DataFrames, CSV, Statistics, LinearAlgebra, Random, Printf

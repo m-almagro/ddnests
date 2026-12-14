@@ -1,5 +1,6 @@
 # ============================================================================
 # validate_pricegroups.jl — The paper's baseline with the package, step by step
+# Developed by Milena Almagro and Juan Felipe Herrera.
 # ============================================================================
 #
 # Reproduces the paper's baseline procedure (two-stage classifier with price

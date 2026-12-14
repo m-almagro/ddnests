@@ -1,5 +1,6 @@
 # ============================================================================
 # elasticities.jl — Nested logit elasticity computation and statistics
+# Developed by Milena Almagro and Juan Felipe Herrera.
 # ============================================================================
 
 using LinearAlgebra, Statistics, DataFrames

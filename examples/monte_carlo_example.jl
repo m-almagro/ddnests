@@ -1,5 +1,6 @@
 # ============================================================================
 # monte_carlo_example.jl — Monte Carlo simulation with known nesting structure
+# Developed by Milena Almagro and Juan Felipe Herrera.
 #
 # Generates synthetic nested logit data with K=3 true groups, introduces
 # random missing values (~20%), runs the DDNL pipeline, and verifies

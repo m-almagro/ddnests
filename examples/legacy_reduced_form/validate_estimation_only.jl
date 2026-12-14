@@ -1,5 +1,6 @@
 # ============================================================================
 # validate_estimation_only.jl — Test estimation with saved K=3 groups
+# Developed by Milena Almagro and Juan Felipe Herrera.
 # ============================================================================
 #
 # Skips classification. Loads the paper's K=3 classification from the saved

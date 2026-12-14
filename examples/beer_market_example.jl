@@ -1,5 +1,6 @@
 # ============================================================================
 # beer_market_example.jl — DDNL applied to the paper's beer market data
+# Developed by Milena Almagro and Juan Felipe Herrera.
 # ============================================================================
 #
 # This example replicates the paper's empirical application using real
@@ -8,7 +9,7 @@
 # Pipeline:
 #   1. Load pre-processed panel and product characteristics CSVs
 #   2. Build DDNLData using pre-computed GH / Hausman instruments
-#   3. Run DDNL classification + elbow selection + estimation
+#   3. Run the paper's baseline: price groups (G by CV), nests (K by CV), second step
 #   4. Display and save results (tables, elbow plots, elasticity heatmap)
 #
 # DATA LOCATION:
@@ -28,19 +29,28 @@ using DataFrames, CSV, Statistics, LinearAlgebra, Random, Printf
 # --------------------------------------------------------------------------
 # 0. Configuration
 # --------------------------------------------------------------------------
-const DATA_DIR = joinpath(homedir(), "Library", "CloudStorage", "Dropbox",
-    "DataDrivenNests", "data_driven_nests_data", "Nielsen",
-    "data_replication")
+# DDNL_DATA_DIR overrides; otherwise the first of the usual Dropbox locations that exists
+const DATA_DIR = get(ENV, "DDNL_DATA_DIR") do
+    candidates = [joinpath(homedir(), "Library", "CloudStorage", "Dropbox", "DataDrivenNests",
+                           "data_driven_nests_data", "Nielsen", "data_replication"),
+                  joinpath(homedir(), "Dropbox", "DataDrivenNests", "data_driven_nests_data", "Nielsen", "data_replication"),
+                  joinpath(homedir(), "Dropbox", "data_driven_nests_data", "Nielsen", "data_replication")]
+    i = findfirst(isdir, candidates)
+    i === nothing ? candidates[1] : candidates[i]
+end
 const OUTPUT_DIR = joinpath(@__DIR__, "..", "..", "..", "output")
 
 # IV type: pass "hausman" as CLI arg, default is GH
 const IV_TYPE = length(ARGS) > 0 && ARGS[1] == "hausman" ? :hausman : :GH
 
-# K range to evaluate (paper uses 2:10 — wider range gives better elbow context)
-const K_RANGE = 2:5
-
-# EM restarts — paper uses 2000 (fewer restarts risk suboptimal SSR)
-const N_STARTS = 2000
+# The paper's baseline: two-stage classifier with price groups, G and K chosen by 10-fold
+# cross-validation on products (G over 1..8, K over 1..8), nests classified for K = 1..10,
+# and the paper's number of starts, max(G(P+M)·50, 2000) random + 100 k-means.
+# DDNL_G / DDNL_K fix G and K instead (e.g. DDNL_G=4 DDNL_K=4, the paper's G* and K*),
+# which skips the cross-validation and runs in a fraction of the time.
+const G_FIX = parse(Int, get(ENV, "DDNL_G", "0"))
+const K_FIX = parse(Int, get(ENV, "DDNL_K", "0"))
+const K_RANGE = K_FIX == 0 ? (1:10) : (K_FIX:K_FIX)
 
 mkpath(joinpath(OUTPUT_DIR, "figures"))
 mkpath(joinpath(OUTPUT_DIR, "tables"))
@@ -50,8 +60,8 @@ println("ddnests.jl — Beer Market Empirical Application")
 println("="^65)
 println("Data dir : $DATA_DIR")
 println("IV type  : $IV_TYPE")
-println("K range  : $K_RANGE")
-println("Restarts : $N_STARTS")
+println("G        : $(G_FIX == 0 ? "cross-validation" : G_FIX)")
+println("K        : $(K_FIX == 0 ? "cross-validation" : K_FIX)  (nests for K = $K_RANGE)")
 println("-"^65)
 
 # --------------------------------------------------------------------------
@@ -126,8 +136,10 @@ println("\n[3/5] Building instrument matrix (iv_type = $IV_TYPE)...")
 #
 # Using pre-computed instruments guarantees consistency with the paper's
 # results. If you want to rebuild from scratch, call
-#   ddnests.gandhi_houde_iv(df_panel, [:log_unit_size, :log_upc_quantity],
-#                                   :market, :product)
+#   build_instruments(df_sold; characteristics=[:log_unit_size, :log_upc_quantity],
+#                     market_col=:market, product_col=:product, brand_col=:brand)
+# on the rows of products sold in each market (df_sold); GH instruments average over
+# the products of competing brands.
 
 if IV_TYPE == :GH
     Z = Matrix{Float64}(hcat(df_panel.gh_iv_upc_quantity,
@@ -151,14 +163,11 @@ data = DDNLData(
 )
 
 opts = DDNLOptions(
-    K_range=K_RANGE,
-    tol=1e-5,
-    max_iter=1000,
-    n_starts=N_STARTS,
-    n_kmeans=0,
-    k_selection=:in_sample_elbow,
-    cv_folds=10,
-    method=:kmeans,
+    method=:pricegroups,      # the paper's two-stage classifier (default)
+    G=G_FIX, G_range=1:8,
+    K=K_FIX, K_range=K_RANGE, K_cv_range=1:8,
+    k_selection=:out_of_sample_elbow,
+    cv_folds=10, fold_seed=20261110,
     intercept_type=:market,   # market fixed effects in second step
     group_dummies_utility=false,
     verbose=true
@@ -209,12 +218,13 @@ println(block_elasticity_dataframe(result.elasticity_summary))
 # --- Elbow summary ---
 println("\nElbow selection:")
 println("  Chord method       : K = $(result.elbow.k_chord)")
-println("  2nd-derivative     : K = $(result.elbow.k_secondderiv)")
+println("  Percentage drop    : K = $(result.elbow.k_secondderiv)")
 println("  Selected K*        : $(result.elbow.k_star)")
-println("\nSSR by K:")
+result.price_stage !== nothing && println("  Price groups G     : $(result.price_stage.G)")
+isempty(result.elbow.k_values) || println("\nCV-MSE of the held-out products by K:")
 for (k, ssr) in zip(result.elbow.k_values, result.elbow.ssr_by_k)
     selected = k == result.optimal_k ? " ← K*" : ""
-    @printf("  K=%2d : SSR = %.4f%s\n", k, ssr, selected)
+    @printf("  K=%2d : %.6f%s\n", k, ssr, selected)
 end
 
 # --- Group composition ---
@@ -248,15 +258,16 @@ suffix = IV_TYPE == :GH ? "" : "_hausman"
 cr_star = result.classifications[findfirst(c -> c.k == K_star, result.classifications)]
 
 # Elbow plots — all four styles
-for style in [:combined, :chord, :simple, :derivative]
-    fname = joinpath(OUTPUT_DIR, "figures", "elbow_$(style)$(suffix).pdf")
+# (figures prefixed `package_`, like the tables, so they never overwrite the pipeline's)
+for style in (isempty(result.elbow.k_values) ? Symbol[] : [:combined, :chord, :simple, :derivative])
+    fname = joinpath(OUTPUT_DIR, "figures", "package_elbow_$(style)$(suffix).pdf")
     plot_elbow(result.elbow; style=style, save_path=fname)
     println("  Saved: $fname")
 end
 
 # Elasticity heatmap
 fname_heat = joinpath(OUTPUT_DIR, "figures",
-    "elasticity_heatmap_k$(K_star)$(suffix).png")
+    "package_elasticity_heatmap_k$(K_star)$(suffix).png")
 plot_elasticity_heatmap(result.elasticity_matrix, cr_star.groups;
     title_str="Elasticity Matrix — K=$K_star ($IV_TYPE instruments)",
     save_path=fname_heat)
@@ -264,19 +275,20 @@ println("  Saved: $fname_heat")
 
 # Group elasticity bar chart
 fname_bars = joinpath(OUTPUT_DIR, "figures",
-    "group_elasticities_k$(K_star)$(suffix).pdf")
+    "package_group_elasticities_k$(K_star)$(suffix).pdf")
 plot_group_elasticities(result.elasticity_stats; save_path=fname_bars)
 println("  Saved: $fname_bars")
 
 # --------------------------------------------------------------------------
-# 7. Save outputs to CSV
+# 7. Save outputs to CSV. Files are prefixed `package_` so they never overwrite the
+#    replication pipeline's files; nothing is written to the data folder.
 # --------------------------------------------------------------------------
 fname_elas_mat = joinpath(OUTPUT_DIR, "tables",
-    "mat_elasticities_k$(K_star)$(suffix).csv")
+    "package_mat_elasticities_k$(K_star)$(suffix).csv")
 fname_elas_stats = joinpath(OUTPUT_DIR, "tables",
-    "elasticities_stats_k$(K_star)$(suffix).csv")
+    "package_elasticities_stats_k$(K_star)$(suffix).csv")
 fname_groups = joinpath(OUTPUT_DIR, "tables",
-    "product_groups_k$(K_star)$(suffix).csv")
+    "package_product_groups_k$(K_star)$(suffix).csv")
 
 CSV.write(fname_elas_mat, elasticity_dataframe(result.elasticity_matrix))
 CSV.write(fname_elas_stats, result.elasticity_stats)

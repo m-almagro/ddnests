@@ -1,5 +1,6 @@
 # ============================================================================
 # estimation.jl — Second-step nested logit estimation (OLS + IV)
+# Developed by Milena Almagro and Juan Felipe Herrera.
 #
 # Matches the paper's second_step() function:
 #   - Explicit MFE regressors (full M columns, no FWL)

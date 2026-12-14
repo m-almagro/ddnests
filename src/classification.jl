@@ -1,5 +1,6 @@
 # ============================================================================
 # classification.jl — EM and K-means classification engine
+# Developed by Milena Almagro and Juan Felipe Herrera.
 # ============================================================================
 
 using LinearAlgebra, SparseArrays, Statistics, Random, StatsBase, Distributions

@@ -1,5 +1,6 @@
 # ============================================================================
 # validate_k1k2.jl — Cross-validation: K=1 and K=2 SSR against paper
+# Developed by Milena Almagro and Juan Felipe Herrera.
 # ============================================================================
 #
 # Paper's reference SSR values (from logs):
@@ -15,7 +16,7 @@
 # ============================================================================
 
 using Pkg
-Pkg.activate(joinpath(@__DIR__, ".."))
+Pkg.activate(joinpath(@__DIR__, "..", ".."))
 
 using ddnests
 using DataFrames, CSV, Statistics, LinearAlgebra, Random, Printf, SparseArrays

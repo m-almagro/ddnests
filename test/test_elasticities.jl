@@ -1,3 +1,4 @@
+# Developed by Milena Almagro and Juan Felipe Herrera.
 @testset "Elasticities" begin
 
     @testset "compute_elasticities" begin

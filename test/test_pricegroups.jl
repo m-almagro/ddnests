@@ -1,4 +1,4 @@
-# ddnests.jl tests: two-stage classifier with price groups.
+# ddnests.jl tests: two-stage classifier with price groups. Developed by Milena Almagro and Juan Felipe Herrera.
 using ddnests: PGPanel, pg_fit, pg_costs, pg_holdout, pg_data, pg_nsim_rule
 
 "Synthetic panel with 2 price groups and 2 nests (different slopes), every product sold in every market but a few."

@@ -1,5 +1,6 @@
 # ============================================================================
 # validate_full_pipeline.jl — Full pipeline using paper's saved classifications
+# Developed by Milena Almagro and Juan Felipe Herrera.
 # ============================================================================
 #
 # This script validates the complete DDNL pipeline (classification → elbow →
@@ -19,7 +20,7 @@
 # ============================================================================
 
 using Pkg
-Pkg.activate(joinpath(@__DIR__, ".."))
+Pkg.activate(joinpath(@__DIR__, "..", ".."))
 
 using ddnests
 using DataFrames, CSV, Statistics, LinearAlgebra, Random, Printf
@@ -198,9 +199,10 @@ for k in 1:K_star
 end
 
 println("\n  Elasticity statistics:")
-@printf("    Own-price across products (Nevo): median %.4f, mean %.4f (s.d. %.4f) (paper: median -1.235, mean -3.554)\n", agg.own_median, agg.own_mean, agg.own_sd)
+@printf("    Own-price across products (Nevo): median %.4f, mean %.4f (s.d. %.4f)\n", agg.own_median, agg.own_mean, agg.own_sd)
 @printf("    Own-price, pooled cells (Miller-Weinberg): median %.4f, mean %.4f\n", agg.pooled_own_median, agg.pooled_own_mean)
-@printf("    Cross-price, within nest : mean %.6f (s.d. %.6f) (paper: 0.008)\n", agg.within_mean, agg.within_sd)
+@printf("    Cross-price, within nest : mean %.6f (s.d. %.6f)\n", agg.within_mean, agg.within_sd)
+println("    Compare with output/tables/estimation_results_k4.tex in the replication pipeline.")
 @printf("    Cross-price, across nests: mean %.6f (s.d. %.6f)\n", agg.across_mean, agg.across_sd)
 
 println("\n  Validation checks:")

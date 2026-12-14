@@ -1,3 +1,4 @@
+# Developed by Milena Almagro and Juan Felipe Herrera.
 @testset "Pipeline (ddnl_from_df)" begin
 
     @testset "Synthetic data end-to-end" begin
@@ -63,6 +64,47 @@
             max_iter = 100,
             verbose = false
         )
+
+        # The same run with the instruments built by the package gives the same result
+        result_b = ddnl_from_df(df;
+            y_col = :y, price_col = :log_price, product_col = :product_id,
+            market_col = :market_id, share_col = :market_share, x_cols = [:log_size],
+            iv_characteristics = [:log_size], iv_type = :GH,
+            method = :kmeans, K_range = 2:4, n_starts = 20, max_iter = 100, verbose = false)
+        @test result_b.group_labels == result.group_labels
+        @test result_b.estimation.beta_IV ≈ result.estimation.beta_IV
+        @test_throws ErrorException ddnl_from_df(df; y_col = :y, x_cols = [:log_size],
+            Z_cols = [:gh_iv1], iv_characteristics = [:log_size], verbose = false)
+
+        # Unsold cells: the balanced panel (unsold rows with share 0 and y = 0) and the panel of
+        # sold rows only give the same result; instruments are built on the sold rows only
+        drop = [(1, 2), (3, 5), (6, 1), (8, 10)]
+        isdrop = [(r.product_id, r.market_id) in drop for r in eachrow(df)]
+        df_bal = copy(df); df_bal.market_share[isdrop] .= 0.0; df_bal.y[isdrop] .= 0.0
+        df_bal.log_price[isdrop] .= 0.0; df_bal.log_size[isdrop] .= 99.0   # junk in unsold rows
+        df_sold = df[.!isdrop, :]
+        kw = (y_col = :y, price_col = :log_price, product_col = :product_id, market_col = :market_id,
+              share_col = :market_share, x_cols = [:log_size], iv_characteristics = [:log_size],
+              method = :kmeans, K_range = 2:4, n_starts = 20, max_iter = 100, verbose = false)
+        r_bal = ddnl_from_df(df_bal; kw...)
+        r_sold = ddnl_from_df(df_sold; kw...)
+        @test r_bal.group_labels == r_sold.group_labels
+        @test r_bal.estimation.beta_IV ≈ r_sold.estimation.beta_IV
+        @test r_sold.data.Y[(1 - 1) * M + 2] == 0 && r_sold.data.shares[1, 2] == 0
+        Zs = gandhi_houde_iv(df_sold, [:log_size], :market_id, :product_id)
+        @test r_sold.data.Z[(2 - 1) * M + 5, 1] ≈ Zs[findfirst((df_sold.product_id .== 2) .& (df_sold.market_id .== 5)), 1]
+        @test r_sold.data.Z[(3 - 1) * M + 5, 1] == 0
+        # a sold row with y exactly 0 would be dropped: error
+        df_y0 = copy(df); df_y0.y[1] = 0.0
+        @test_throws ErrorException ddnl_from_df(df_y0; kw...)
+        # duplicated product-market rows: error
+        @test_throws ErrorException ddnl_from_df(vcat(df, df[1:1, :]); kw...)
+        # DDNLData not in the balanced, product-major layout: error
+        bad = DDNLData(result.data.Y[2:end], result.data.X[2:end, :], result.data.prices[2:end],
+                       result.data.shares, result.data.product_id[2:end], result.data.market_id[2:end],
+                       result.data.Z[2:end, :], J, M, 1)
+        @test_throws ErrorException check_layout(bad)
+        @test check_layout(result.data) === nothing
 
         # Basic structure checks
         @test result isa DDNLResult

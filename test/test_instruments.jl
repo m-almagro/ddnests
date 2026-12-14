@@ -1,3 +1,4 @@
+# Developed by Milena Almagro and Juan Felipe Herrera.
 @testset "Instruments" begin
 
     @testset "Gandhi-Houde IV" begin
@@ -75,5 +76,14 @@
 
         Z_h = hausman_iv(df, :log_price, :product_id, :market_id)
         @test length(Z_h) == 4
+
+        # build_instruments: the same instruments through one entry point
+        @test build_instruments(df; characteristics=[:log_size]) == Z_gh
+        @test build_instruments(df; iv_type=:hausman) == reshape(Z_h, :, 1)
+        df.brand = [1, 1, 1, 1]
+        @test build_instruments(df; characteristics=[:log_size], brand_col=:brand) ==
+              gandhi_houde_iv(df, [:log_size], :market_id, :product_id; brand_col=:brand)
+        @test_throws ErrorException build_instruments(df)                  # GH needs characteristics
+        @test_throws ErrorException build_instruments(df; iv_type=:blp)
     end
 end

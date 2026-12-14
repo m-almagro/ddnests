@@ -1,5 +1,6 @@
 # ============================================================================
 # instruments.jl — Gandhi-Houde and Hausman instrument construction
+# Developed by Milena Almagro and Juan Felipe Herrera.
 # ============================================================================
 
 using DataFrames, Statistics
@@ -114,4 +115,43 @@ function hausman_iv(df::DataFrame, price_col::Symbol, product_col::Symbol, marke
     end
 
     return Z
+end
+
+"""
+    build_instruments(df::DataFrame; characteristics=Symbol[], iv_type=:GH,
+                      price_col=:log_price, product_col=:product_id,
+                      market_col=:market_id, brand_col=nothing)
+
+Price instruments built from the data, for the `Z` of `DDNLData` (or built inside
+`ddnl_from_df` through `iv_characteristics`):
+
+- `iv_type = :GH`: Gandhi-Houde differentiation instruments on `characteristics`
+  (`gandhi_houde_iv`). With `brand_col`, they average over the products of competing
+  brands, the paper's specification.
+- `iv_type = :hausman`: Hausman instrument, the mean price of the product in the other
+  markets (`hausman_iv`), as an N × 1 matrix.
+
+The rows of `df` should be the products sold in each market. Instruments that do not come
+from the data at hand (e.g. cost shifters or shift-share instruments) are passed directly
+as `Z`.
+
+# Returns
+- `Matrix{Float64}`: N × number of instruments.
+"""
+function build_instruments(df::DataFrame;
+                           characteristics::Vector{Symbol} = Symbol[],
+                           iv_type::Symbol = :GH,
+                           price_col::Symbol = :log_price,
+                           product_col::Symbol = :product_id,
+                           market_col::Symbol = :market_id,
+                           brand_col::Union{Nothing,Symbol} = nothing)
+    if iv_type == :GH
+        isempty(characteristics) &&
+            error("Gandhi-Houde instruments require `characteristics` (e.g. [:log_unit_size, :log_quantity]).")
+        return gandhi_houde_iv(df, characteristics, market_col, product_col; brand_col=brand_col)
+    elseif iv_type == :hausman
+        return reshape(hausman_iv(df, price_col, product_col, market_col), :, 1)
+    else
+        error("Unknown iv_type: $(iv_type) (use :GH or :hausman)")
+    end
 end

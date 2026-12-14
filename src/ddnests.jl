@@ -1,5 +1,6 @@
 # ============================================================================
 # ddnests.jl — Data-Driven Nested Logit estimation package
+# Developed by Milena Almagro and Juan Felipe Herrera.
 #
 # Implements the DDNL methodology: jointly estimates the nesting structure
 # and parameters of nested logit demand models from market-level data.
@@ -38,7 +39,7 @@ export DDNLData, DDNLOptions, PriceStageResult, ClassificationResult, ElbowResul
 export ddnl, ddnl_from_df
 
 # Instruments (utility helpers — user calls these to build Z before passing to DDNLData)
-export gandhi_houde_iv, hausman_iv
+export gandhi_houde_iv, hausman_iv, build_instruments
 
 # Classification: two-stage classifier with price groups (the paper's baseline)
 export price_stage, demand_stage, classify_pricegroups, align_labels
@@ -65,7 +66,7 @@ export wmean, wstd, wmedian, make_dummies, make_market_fe
 export labels_to_indicator, indicator_to_labels, conditional_probs
 
 # Balance check
-export balance_check
+export balance_check, check_layout
 
 # --------------------------------------------------------------------------
 # Balance Check
@@ -110,6 +111,25 @@ function balance_check(data::DDNLData, opts::DDNLOptions)
     end
 
     return (min_markets=min_mkts, mean_markets=mean_mkts, max_markets=max_mkts, n_missing=n_missing)
+end
+
+"""
+    check_layout(data::DDNLData)
+
+Check that `data` is the balanced J·M panel the package expects: rows sorted by product,
+then market (`product_id = repeat(1:J, inner=M)`, `market_id = repeat(1:M, outer=J)`), with
+unsold product-markets marked by `Y = 0`. `ddnl_from_df` builds this layout from a DataFrame.
+"""
+function check_layout(data::DDNLData)
+    J, M = data.J, data.M
+    n = J * M
+    length(data.Y) == n || error("DDNLData: Y has $(length(data.Y)) rows, expected J·M = $n (balanced panel; unsold cells with Y = 0). Use ddnl_from_df to build it from a DataFrame.")
+    (length(data.prices) == n && size(data.X, 1) == n && size(data.Z, 1) == n) ||
+        error("DDNLData: prices, X and Z must have J·M = $n rows.")
+    size(data.shares) == (J, M) || error("DDNLData: shares must be J × M = ($J, $M).")
+    (data.product_id == repeat(1:J, inner=M) && data.market_id == repeat(1:M, outer=J)) ||
+        error("DDNLData: rows must be sorted by product, then market, with ids 1..J and 1..M.")
+    return nothing
 end
 
 # --------------------------------------------------------------------------
@@ -168,6 +188,8 @@ function _ddnl_run(data::DDNLData, opts::DDNLOptions; folds=nothing, references:
     opts.verbose && println("Products: $(data.J), Markets: $(data.M), Characteristics: $(data.P)")
     opts.verbose && println("Classifier: $(opts.method), K selection: $(opts.k_selection)")
     opts.verbose && println("-" ^ 60)
+
+    check_layout(data)
 
     # Balance check (before classification)
     opts.verbose && println("\n[Pre-check] Panel balance diagnostics...")
@@ -245,7 +267,7 @@ function _ddnl_run(data::DDNLData, opts::DDNLOptions; folds=nothing, references:
         classifications = classify_all(data, opts)
         opts.verbose && println("\n[Step 3/5] Selecting optimal K...")
         elbow = select_k(classifications, data, opts)
-        opts.verbose && println("  Chord method: K = $(elbow.k_chord), 2nd derivative: K = $(elbow.k_secondderiv), K* = $(elbow.k_star)")
+        opts.verbose && println("  Chord elbow K = $(elbow.k_chord), percentage-drop elbow K = $(elbow.k_secondderiv), K* = $(elbow.k_star)")
     end
 
     # Step 4: Second-step estimation at K*
@@ -300,15 +322,22 @@ end
 Convenience constructor: build `DDNLData` from a DataFrame and run the full pipeline.
 
 # Arguments
-- `df`: Panel data with one row per product-market observation.
+- `df`: Panel data with one row per product-market observation: the balanced J·M panel
+  (rows of unsold products with share 0) or only the rows of products sold in each market.
+  A product is sold in a market when its share is positive, as in the replication pipeline.
+  Rows with a positive share must have `y ≠ 0`, because the package marks unsold cells by
+  `y = 0` (an error is raised otherwise). Instruments built by the package (and the
+  within-nest share instruments of the second step) use only the products sold in each market.
 - `y_col`: Column with dependent variable `log(s_j/s_0)`.
 - `price_col`: Column with (log) prices.
 - `product_col`: Column with product identifiers.
 - `market_col`: Column with market identifiers.
 - `share_col`: Column with market shares.
 - `x_cols`: Columns with exogenous product characteristics.
-- `Z_cols`: Columns in the DataFrame that form the instrument matrix for price endogeneity
-  (in the paper: Gandhi-Houde instruments over competing brands, `gandhi_houde_iv(...; brand_col)`).
+- `Z_cols`: Columns in the DataFrame that form the instrument matrix for price endogeneity.
+- `iv_characteristics`, `iv_type`, `brand_col`: alternatively, let the package build the price
+  instruments (`build_instruments`): Gandhi-Houde on `iv_characteristics` (`iv_type = :GH`;
+  over competing brands with `brand_col`, the paper's specification) or Hausman (`:hausman`).
 - `folds`, `references`: as in `ddnl`.
 - `kwargs...`: Passed to `DDNLOptions`.
 
@@ -340,6 +369,9 @@ function ddnl_from_df(df::DataFrame;
                       share_col::Symbol = :market_share,
                       x_cols::Vector{Symbol} = Symbol[],
                       Z_cols::Vector{Symbol} = Symbol[],
+                      iv_characteristics::Vector{Symbol} = Symbol[],
+                      iv_type::Symbol = :GH,
+                      brand_col::Union{Nothing,Symbol} = nothing,
                       folds = nothing,
                       references::AbstractDict = Dict{Int,Vector{Int}}(),
                       kwargs...)
@@ -347,45 +379,64 @@ function ddnl_from_df(df::DataFrame;
     # Extract options
     opts = DDNLOptions(; kwargs...)
 
-    # Sort data by product, then market
+    isempty(x_cols) && error("Must specify at least one exogenous characteristic column via `x_cols`.")
+    !isempty(Z_cols) && !isempty(iv_characteristics) &&
+        error("Give either `Z_cols` (instrument columns) or `iv_characteristics` (instruments built by the package), not both.")
+    if isempty(Z_cols) && isempty(iv_characteristics) && iv_type != :hausman
+        error("Specify the price instruments: `Z_cols` (columns of df), or `iv_characteristics` " *
+              "(Gandhi-Houde instruments built by the package; `brand_col` for competing brands), " *
+              "or `iv_type = :hausman`.")
+    end
+
+    # Products sold in a market: rows with a positive share, as in the replication pipeline.
+    # df may be the balanced J·M panel (unsold rows with share 0) or only the sold rows.
+    any(nonunique(df, [product_col, market_col])) &&
+        error("df has more than one row for some (product, market) pair.")
+    sold_rows = Vector{Bool}(coalesce.(df[!, share_col] .> 0, false))
+    any(sold_rows) || error("No row has a positive `$(share_col)`.")
+    dfs = df[sold_rows, :]
+    for c in unique(vcat([y_col, price_col], x_cols, Z_cols, iv_characteristics))
+        any(ismissing, dfs[!, c]) && error("Column `$c` has missing values in rows with a positive share.")
+    end
+    # Internally a product-market cell is absent when y = 0 (the pipeline's convention), so a
+    # sold row cannot have y exactly 0: it would be dropped without notice.
+    n0 = count(==(0), dfs[!, y_col])
+    n0 > 0 && error("$n0 row(s) with a positive share have $(y_col) = 0 exactly. The package marks " *
+                    "unsold product-markets by y = 0, so these rows would be dropped. Check the data " *
+                    "(e.g. s_j = s_0 exactly) or perturb y.")
+
+    # Instruments on the sold rows only (sums over the products sold in each market),
+    # zero on unsold cells, as the pipeline's balanced panel
+    Zs = if !isempty(Z_cols)
+        Matrix{Float64}(dfs[!, Z_cols])
+    else
+        build_instruments(dfs; characteristics=iv_characteristics, iv_type=iv_type,
+                          price_col=price_col, product_col=product_col,
+                          market_col=market_col, brand_col=brand_col)
+    end
+
+    # Balanced J·M panel, sorted by product, then market; unsold cells carry zeros
     products = sort(unique(df[!, product_col]))
     markets = sort(unique(df[!, market_col]))
     J = length(products)
     M = length(markets)
-
-    # Create product/market integer mappings
     prod_map = Dict(p => i for (i, p) in enumerate(products))
     mkt_map = Dict(m => i for (i, m) in enumerate(markets))
-
-    # Sort DataFrame
-    df_sorted = sort(df, [product_col, market_col])
-
-    # Build arrays
-    Y = Vector{Float64}(df_sorted[!, y_col])
-    prices = Vector{Float64}(df_sorted[!, price_col])
-    product_ids = [prod_map[p] for p in df_sorted[!, product_col]]
-    market_ids = [mkt_map[m] for m in df_sorted[!, market_col]]
-
-    # Exogenous characteristics
-    if isempty(x_cols)
-        error("Must specify at least one exogenous characteristic column via `x_cols`.")
-    end
-    X = Matrix{Float64}(df_sorted[!, x_cols])
     P = length(x_cols)
-
-    # Market shares (J × M matrix)
+    Y = zeros(J * M); prices = zeros(J * M)
+    X = zeros(J * M, P); Z = zeros(J * M, size(Zs, 2))
     shares = zeros(J, M)
-    for row in 1:nrow(df_sorted)
-        j = product_ids[row]
-        m = market_ids[row]
-        shares[j, m] = df_sorted[row, share_col]
+    for r in 1:nrow(dfs)
+        j = prod_map[dfs[r, product_col]]; m = mkt_map[dfs[r, market_col]]
+        i = (j - 1) * M + m
+        Y[i] = dfs[r, y_col]
+        prices[i] = dfs[r, price_col]
+        for (c, col) in enumerate(x_cols); X[i, c] = dfs[r, col]; end
+        Z[i, :] = Zs[r, :]
+        shares[j, m] = dfs[r, share_col]
     end
-
-    # Extract instrument matrix from DataFrame columns
-    if isempty(Z_cols)
-        error("Must specify instrument columns via `Z_cols`. Use gandhi_houde_iv() or hausman_iv() to build instruments first, then add them as columns to your DataFrame.")
-    end
-    Z = Matrix{Float64}(df_sorted[!, Z_cols])
+    product_ids = repeat(1:J, inner=M)
+    market_ids = repeat(1:M, outer=J)
 
     data = DDNLData(Y, X, prices, shares, product_ids, market_ids,
                     Z, J, M, P)

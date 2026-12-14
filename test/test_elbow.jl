@@ -1,3 +1,4 @@
+# Developed by Milena Almagro and Juan Felipe Herrera.
 @testset "Elbow Selection" begin
 
     @testset "find_elbow_chord" begin

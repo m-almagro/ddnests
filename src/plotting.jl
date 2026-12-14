@@ -1,5 +1,6 @@
 # ============================================================================
 # plotting.jl — Elbow plots and elasticity heatmaps
+# Developed by Milena Almagro and Juan Felipe Herrera.
 # ============================================================================
 
 using Plots, StatsPlots, Printf, LinearAlgebra

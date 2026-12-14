@@ -1,5 +1,6 @@
 # ============================================================================
 # elbow.jl — Distance-elbow method for optimal K selection
+# Developed by Milena Almagro and Juan Felipe Herrera.
 # ============================================================================
 
 using Statistics
@@ -56,7 +57,9 @@ end
 """
     find_elbow_secondderiv(k_vals::Vector{Int}, ssr_vals::Vector{Float64})
 
-Select optimal K using the maximum second-derivative (deceleration) method.
+The paper's percentage-drop elbow (Section 4.3.1): with d(k) = [v(k−1) − v(k)]/v(k−1), the k
+that maximises d(k) − d(k+1), the fall in the rate of decline. (The name refers to this
+second difference of the percentage drops; `ElbowResult.k_secondderiv` holds this candidate.)
 
 1. Computes the percentage SSR drop at each transition: `pct[i] = 100*(SSR[i-1] - SSR[i]) / SSR[i-1]`.
 2. Computes the second derivative (deceleration): `Δ²[i] = pct[i] - pct[i+1]`.
