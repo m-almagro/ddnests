@@ -32,19 +32,23 @@ function build_group_log_cond_probs(shares::Matrix{Float64}, gi::Matrix{Int}, J:
 end
 
 """
-    build_group_iv(X_exo, gi, J, M)
+    build_group_iv(X_exo, gi, J, M, present)
 
 Build group IVs from exogenous characteristics (matching paper).
-For each variable p and group k:  IV = log(exp(x_jp) / Σ_{i∈k} exp(x_ip))
+For each variable p and group k:  IV = log(exp(x_jp) / Σ_{i∈k, sold in m} exp(x_ip)).
+`present` (length JM) marks the product-markets in which the product is sold; absent
+product-markets do not enter the nest sums. With market dummies in `X_exo`, the dummy
+columns give -log J_km for the products of nest k, J_km = products of nest k sold in m.
 Returns JM × (P_exo * K) matrix.
 """
-function build_group_iv(X_exo::Matrix{Float64}, gi::Matrix{Int}, J::Int, M::Int)
+function build_group_iv(X_exo::Matrix{Float64}, gi::Matrix{Int}, J::Int, M::Int,
+                        present::AbstractVector{Bool}=trues(J * M))
     K = size(gi, 2)
     P_exo = size(X_exo, 2)
     IV = zeros(J * M, P_exo * K)
 
     for p in 1:P_exo
-        exp_x = exp.(X_exo[:, p])
+        exp_x = exp.(X_exo[:, p]) .* present
         exp_x_r = reshape(exp_x, M, J)'  # J × M
         sum_exp = gi' * exp_x_r           # K × M
 
@@ -147,7 +151,7 @@ function second_step_estimate(data::DDNLData, gi::Matrix{Int}, K::Int, opts::DDN
     log_cond_prob = build_group_log_cond_probs(data.shares, gi, J, M)
 
     # Group IVs from full X_exo (matching paper)
-    IV_group = build_group_iv(X_exo, gi, J, M)
+    IV_group = build_group_iv(X_exo, gi, J, M, non_missing)
 
     # --- Assemble X_full and Z_full ---
     # X_full = [X_exo, price, log_cond_prob]

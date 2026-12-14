@@ -137,7 +137,7 @@ println("  Building group IVs from $(size(X_exo, 2)) X_exo columns...")
 P_exo = size(X_exo, 2)
 IV_group = zeros(J * M, P_exo * K)
 for p in 1:P_exo
-    exp_x = exp.(X_exo[:, p])
+    exp_x = exp.(X_exo[:, p]) .* non_missing   # only products sold in market m enter the nest sums
     exp_x_r = reshape(exp_x, M, J)'   # J × M
     sum_exp = gi' * exp_x_r            # K × M
     for k in 1:K

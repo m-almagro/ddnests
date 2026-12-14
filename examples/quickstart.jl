@@ -4,10 +4,11 @@
 #
 # This example generates synthetic market data and runs the full DDNL pipeline:
 #   1. Constructs Gandhi-Houde instruments
-#   2. Classifies products into nests via EM/k-means
-#   3. Selects optimal K via distance-elbow method
-#   4. Estimates nested logit parameters (OLS + IV)
+#   2. Price stage: G price groups (G by cross-validation on products) -> p_hat
+#   3. Demand stage: products into K nests; K by cross-validation (elbow + sigma check)
+#   4. Estimates nested logit parameters (OLS + IV) at K*
 #   5. Computes and plots elasticities
+# The paper's procedure with fewer starts and folds, so that it runs in a minute.
 #
 # To run:
 #   julia --threads=4 quickstart.jl
@@ -94,9 +95,13 @@ result = ddnl_from_df(df;
     share_col = :market_share,
     x_cols = [:log_size, :log_quantity],
     Z_cols = [:gh_iv1, :gh_iv2],
-    K_range = 2:6,
-    n_starts = 100,
-    max_iter = 500,
+    G_range = 1:4,          # price groups tried in the cross-validation
+    K_range = 1:6,          # nests classified on the full sample
+    K_cv_range = 1:6,       # nests tried in the cross-validation
+    cv_folds = 5,           # the paper uses 10
+    n_starts = 100,         # the paper: max(G(P+M)·50, 2000) random starts ...
+    pg_nsim = 100,          # ... here 100 (testing only)
+    n_kmeans = 10,          # the paper: 100 k-means starts
     verbose = true
 )
 

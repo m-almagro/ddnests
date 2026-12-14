@@ -57,6 +57,7 @@
             share_col = :market_share,
             x_cols = [:log_size],
             Z_cols = [:gh_iv1],
+            method = :kmeans,   # earlier reduced-form classifier (the price-groups pipeline is in test_pricegroups.jl)
             K_range = 2:4,
             n_starts = 20,  # small for test speed
             max_iter = 100,

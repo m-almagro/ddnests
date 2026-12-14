@@ -3,12 +3,16 @@
 #
 # Implements the DDNL methodology: jointly estimates the nesting structure
 # and parameters of nested logit demand models from market-level data.
+# The default procedure is the paper's: two-stage classifier with price groups
+# (price stage, then demand stage), G and K chosen by 10-fold cross-validation
+# on products, second-step nested logit IV at K*, Nevo (2001) elasticities.
 # ============================================================================
 
 module ddnests
 
 using LinearAlgebra, SparseArrays, Statistics, Random, DataFrames, CSV
 using Distributions, StatsBase, Plots, Printf
+using Clustering: kmeans
 
 # --------------------------------------------------------------------------
 # Source files
@@ -19,6 +23,7 @@ include("instruments.jl")
 include("classification.jl")
 include("elbow.jl")
 include("estimation.jl")
+include("pricegroups.jl")
 include("elasticities.jl")
 include("plotting.jl")
 
@@ -27,7 +32,7 @@ include("plotting.jl")
 # --------------------------------------------------------------------------
 
 # Types
-export DDNLData, DDNLOptions, ClassificationResult, ElbowResult, EstimationResult, DDNLResult
+export DDNLData, DDNLOptions, PriceStageResult, ClassificationResult, ElbowResult, EstimationResult, DDNLResult
 
 # Main pipeline
 export ddnl, ddnl_from_df
@@ -35,11 +40,15 @@ export ddnl, ddnl_from_df
 # Instruments (utility helpers — user calls these to build Z before passing to DDNLData)
 export gandhi_houde_iv, hausman_iv
 
-# Classification
+# Classification: two-stage classifier with price groups (the paper's baseline)
+export price_stage, demand_stage, classify_pricegroups, align_labels
+export cv_folds, cv_price, cv_demand, cv_curve, select_g, select_k_cv, select_k_rule
+
+# Classification: earlier reduced-form classifier
 export classify, classify_all
 
 # Elbow
-export find_elbow_chord, find_elbow_secondderiv, select_k, select_k_cv
+export find_elbow_chord, find_elbow_secondderiv, select_k
 
 # Estimation
 export second_step_estimate, ols_robust, iv_2sls
@@ -108,77 +117,146 @@ end
 # --------------------------------------------------------------------------
 
 """
-    ddnl(data::DDNLData; kwargs...)
+    ddnl(data::DDNLData; folds=nothing, references=Dict(), kwargs...)
 
-Run the full DDNL pipeline: classification → elbow selection → estimation → elasticities.
+Run the full DDNL pipeline. With the default options this is the paper's procedure:
 
-# Arguments
-- `data::DDNLData`: Prepared input data.
-- `kwargs...`: Passed to `DDNLOptions` constructor (e.g., `K_range=2:8`, `n_starts=2000`).
+1. Price stage (G price groups) → p̂. G* by 10-fold cross-validation on products
+   (larger of the chord and percentage-drop elbows of the held-out MSE, G ≥ 2).
+2. Demand stage (K nests on p̂ and X) on the full sample, K = 1..10.
+3. K* by cross-validation at G*: chord and percentage-drop elbows of the held-out MSE
+   (K ≥ 2); a candidate is dropped if the full-sample IV σ at that K is outside (0, 1);
+   K* = the largest remaining candidate.
+4. Second-step nested logit at K* (observed log price instrumented by `Z`, market
+   fixed effects, nest-share instruments over the products sold in each market).
+5. Elasticities (Nevo 2001 convention; pooled statistics also returned).
 
-# Returns
-- `DDNLResult`: Complete results including optimal K, group assignments, estimation
-  results, elasticity matrix, and elasticity statistics.
+`G` and `K` fix the number of price groups and nests (skipping the corresponding
+cross-validation); `k_selection = :in_sample_elbow` chooses K on the full-sample SSR instead.
+The cross-validation is expensive (the paper's took about 3 hours on 160 cores).
+
+# Keyword arguments
+- `folds`: fold of each product (default: `cv_folds(J)`, the paper's rule).
+- `references`: `Dict(K => labels)` to rename the nests at K to match reference labels.
+- `kwargs...`: passed to `DDNLOptions` (e.g. `G=4`, `K=4`).
 
 # Example
 ```julia
-result = ddnl(data; K_range=2:10, n_starts=2000)
-println("Optimal K: ", result.optimal_k)
-println("Nesting parameters: ", result.estimation.sigma)
-plot_elbow(result.elbow)
-plot_elasticity_heatmap(result.elasticity_matrix, result.classifications[end].groups)
+result = ddnl(data; G=4, K=4)          # fixed G and K: price stage, demand stage, second step
+result = ddnl(data)                    # paper procedure, G and K by cross-validation
+println(result.optimal_k, " ", result.estimation.sigma)
 ```
 """
-function ddnl(data::DDNLData; kwargs...)
+function ddnl(data::DDNLData; folds=nothing, references::AbstractDict=Dict{Int,Vector{Int}}(), kwargs...)
     opts = DDNLOptions(; kwargs...)
-    return _ddnl_run(data, opts)
+    return _ddnl_run(data, opts; folds=folds, references=references)
 end
 
 """
-    ddnl(data::DDNLData, opts::DDNLOptions)
+    ddnl(data::DDNLData, opts::DDNLOptions; folds=nothing, references=Dict())
 
 Run the full DDNL pipeline with explicit options.
 """
-function ddnl(data::DDNLData, opts::DDNLOptions)
-    return _ddnl_run(data, opts)
+function ddnl(data::DDNLData, opts::DDNLOptions; folds=nothing, references::AbstractDict=Dict{Int,Vector{Int}}())
+    return _ddnl_run(data, opts; folds=folds, references=references)
 end
 
-function _ddnl_run(data::DDNLData, opts::DDNLOptions)
+function _ddnl_run(data::DDNLData, opts::DDNLOptions; folds=nothing, references::AbstractDict=Dict{Int,Vector{Int}}())
     opts.verbose && println("=" ^ 60)
     opts.verbose && println("ddnests.jl — DDNL Estimation Pipeline")
     opts.verbose && println("=" ^ 60)
     opts.verbose && println("Products: $(data.J), Markets: $(data.M), Characteristics: $(data.P)")
-    opts.verbose && println("K range: $(opts.K_range), K selection: $(opts.k_selection)")
-    opts.verbose && println("Method: $(opts.method), Restarts: $(opts.n_starts)")
+    opts.verbose && println("Classifier: $(opts.method), K selection: $(opts.k_selection)")
     opts.verbose && println("-" ^ 60)
 
     # Balance check (before classification)
     opts.verbose && println("\n[Pre-check] Panel balance diagnostics...")
     balance_check(data, opts)
 
-    # Step 1: Classification for each K
-    opts.verbose && println("\n[Step 1/4] Classification...")
-    classifications = classify_all(data, opts)
+    price = nothing
+    cv = nothing
+    if opts.method == :pricegroups
+        D = pg_data(data)
+        folds_v = folds === nothing ? cv_folds(data.J; n_folds=opts.cv_folds, seed=opts.fold_seed) : Vector{Int}(folds)
+        need_cv_g = opts.G == 0
+        need_cv_k = opts.K == 0 && opts.k_selection == :out_of_sample_elbow
+        need_cv_g && opts.k_selection == :in_sample_elbow &&
+            error("k_selection = :in_sample_elbow needs a fixed number of price groups G (the price stage has no in-sample rule).")
 
-    # Step 2: Elbow selection
-    opts.verbose && println("\n[Step 2/4] Selecting optimal K...")
-    elbow = select_k(classifications, data, opts)
-    opts.verbose && println("  Chord method: K = $(elbow.k_chord)")
-    opts.verbose && println("  2nd derivative: K = $(elbow.k_secondderiv)")
-    opts.verbose && println("  Selected K*: $(elbow.k_star)")
+        # Step 1: price groups
+        cvp = nothing
+        g_sel = nothing
+        if need_cv_g
+            opts.verbose && println("\n[Step 1/5] Price stage: G by $(length(unique(folds_v)))-fold cross-validation, G ∈ $(opts.G_range)...")
+            cvp = cv_price(data, folds_v, opts.G_range, opts; D=D)
+            g_sel = select_g(cvp.results)
+            G = g_sel.G_star
+            opts.verbose && println("  Chord elbow G = $(g_sel.G_chord), percentage-drop elbow G = $(g_sel.G_pct)  →  G* = $G")
+        else
+            G = opts.G
+            opts.verbose && println("\n[Step 1/5] Price stage: G = $G (fixed)")
+        end
+        price = price_stage(data, G, opts; D=D)
 
-    # Step 3: Second-step estimation at optimal K
-    opts.verbose && println("\n[Step 3/4] Second-step estimation (K=$(elbow.k_star))...")
+        # Step 2: nests on the full sample
+        opts.verbose && println("\n[Step 2/5] Demand stage on the full sample, K ∈ $(opts.K_range)...")
+        classifications = ClassificationResult[]
+        for K in opts.K_range
+            push!(classifications, demand_stage(data, price, K, opts; reference=get(references, K, nothing), D=D))
+        end
+
+        # Step 3: K*
+        cvd = nothing
+        if opts.K != 0
+            k_star = opts.K
+            any(c -> c.k == k_star, classifications) ||
+                push!(classifications, demand_stage(data, price, k_star, opts; reference=get(references, k_star, nothing), D=D))
+            elbow = ElbowResult(k_star, k_star, k_star, Float64[], Int[], Float64[])
+            opts.verbose && println("\n[Step 3/5] K = $k_star (fixed)")
+        elseif need_cv_k
+            opts.verbose && println("\n[Step 3/5] K by cross-validation at G = $G, K ∈ $(opts.K_cv_range)...")
+            if cvp === nothing || !haskey(cvp.heldout_groups, (first(unique(folds_v)), G))
+                cvp_g = cv_price(data, folds_v, G:G, opts; D=D)
+                groups_g = cvp_g.heldout_groups
+            else
+                groups_g = cvp.heldout_groups
+            end
+            cvd = cv_demand(data, folds_v, G, groups_g, opts.K_cv_range, opts; D=D)
+            elbow = select_k_cv(cvd, data, classifications, opts)
+        else
+            opts.verbose && println("\n[Step 3/5] K by the elbow of the full-sample SSR...")
+            cl2 = filter(c -> c.k >= 2, classifications)
+            elbow = select_k_rule([c.k for c in cl2], [c.ssr for c in cl2],
+                                  k -> _sigma_ok(k, data, classifications, opts))
+        end
+        if opts.K == 0
+            opts.verbose && println("  Chord elbow K = $(elbow.k_chord), percentage-drop elbow K = $(elbow.k_secondderiv)  →  K* = $(elbow.k_star)")
+        end
+        if cvp !== nothing || cvd !== nothing
+            cv = (price=cvp === nothing ? nothing : cvp.results, demand=cvd, G_selection=g_sel, folds=folds_v)
+        end
+    else
+        # Earlier reduced-form classifier
+        opts.verbose && println("\n[Step 1/5] Classification (reduced-form classifier)...")
+        if first(opts.K_range) < 2      # the reduced-form classifier and its elbow use K = 2..
+            opts = deepcopy(opts)
+            opts.K_range = 2:last(opts.K_range)
+        end
+        classifications = classify_all(data, opts)
+        opts.verbose && println("\n[Step 3/5] Selecting optimal K...")
+        elbow = select_k(classifications, data, opts)
+        opts.verbose && println("  Chord method: K = $(elbow.k_chord), 2nd derivative: K = $(elbow.k_secondderiv), K* = $(elbow.k_star)")
+    end
+
+    # Step 4: Second-step estimation at K*
+    opts.verbose && println("\n[Step 4/5] Second-step estimation (K=$(elbow.k_star))...")
     cr_star = classifications[findfirst(c -> c.k == elbow.k_star, classifications)]
     estimation = second_step_estimate(data, cr_star.groups, elbow.k_star, opts)
-
     opts.verbose && println("  IV specification: $(estimation.iv_spec)")
     opts.verbose && println("  Nesting parameters (σ): $(round.(estimation.sigma, digits=4))")
 
-    # Step 4: Elasticities
-    opts.verbose && println("\n[Step 4/4] Computing elasticities...")
-
-    # Extract price coefficient index
+    # Step 5: Elasticities
+    opts.verbose && println("\n[Step 5/5] Computing elasticities...")
     price_idx = findfirst(==("price"), estimation.coef_names)
     beta_price = estimation.beta_IV[price_idx]
 
@@ -202,7 +280,8 @@ function _ddnl_run(data::DDNLData, opts::DDNLOptions)
 
     return DDNLResult(
         data, opts, classifications, elbow, estimation,
-        elas_mat, elas_stats_df, summary, elbow.k_star, cr_star.group_labels
+        elas_mat, elas_stats_df, summary, elbow.k_star, cr_star.group_labels,
+        price, cv
     )
 end
 
@@ -215,6 +294,7 @@ end
                  share_col::Symbol = :market_share,
                  x_cols::Vector{Symbol} = Symbol[],
                  Z_cols::Vector{Symbol} = Symbol[],
+                 folds = nothing, references = Dict(),
                  kwargs...)
 
 Convenience constructor: build `DDNLData` from a DataFrame and run the full pipeline.
@@ -227,7 +307,9 @@ Convenience constructor: build `DDNLData` from a DataFrame and run the full pipe
 - `market_col`: Column with market identifiers.
 - `share_col`: Column with market shares.
 - `x_cols`: Columns with exogenous product characteristics.
-- `Z_cols`: Columns in the DataFrame that form the instrument matrix for price endogeneity.
+- `Z_cols`: Columns in the DataFrame that form the instrument matrix for price endogeneity
+  (in the paper: Gandhi-Houde instruments over competing brands, `gandhi_houde_iv(...; brand_col)`).
+- `folds`, `references`: as in `ddnl`.
 - `kwargs...`: Passed to `DDNLOptions`.
 
 # Returns
@@ -246,7 +328,7 @@ result = ddnl_from_df(df;
     share_col = :share,
     x_cols = [:log_size, :log_quantity],
     Z_cols = [:gh_iv1, :gh_iv2],
-    K_range = 2:8
+    G = 4, K = 4          # omit to choose G and K by cross-validation (the paper)
 )
 ```
 """
@@ -258,6 +340,8 @@ function ddnl_from_df(df::DataFrame;
                       share_col::Symbol = :market_share,
                       x_cols::Vector{Symbol} = Symbol[],
                       Z_cols::Vector{Symbol} = Symbol[],
+                      folds = nothing,
+                      references::AbstractDict = Dict{Int,Vector{Int}}(),
                       kwargs...)
 
     # Extract options
@@ -306,7 +390,7 @@ function ddnl_from_df(df::DataFrame;
     data = DDNLData(Y, X, prices, shares, product_ids, market_ids,
                     Z, J, M, P)
 
-    return ddnl(data, opts)
+    return ddnl(data, opts; folds=folds, references=references)
 end
 
 end # module

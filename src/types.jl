@@ -38,15 +38,32 @@ end
 Configuration for the DDNL estimation pipeline.
 
 # Fields
-- `K_range::UnitRange{Int}`: Range of group counts to evaluate (default `2:10`).
-- `tol::Float64`: EM convergence tolerance (default `1e-5`).
-- `max_iter::Int`: Maximum EM iterations per run (default `1000`).
-- `n_starts::Int`: Number of random restarts for classification (default `2000`).
-- `n_kmeans::Int`: Number of k-means warm-starts (default `0`).
-- `k_selection::Symbol`: K selection method — `:in_sample_elbow` or `:out_of_sample_elbow` (default `:in_sample_elbow`).
-- `cv_folds::Int`: Number of cross-validation folds for out-of-sample K selection (default `10`).
-- `method::Symbol`: Classification method — `:kmeans` or `:em`.
-- `intercept_type::Symbol`: Intercept specification — `:market`, `:baseline`, or `:none`.
+- `method::Symbol`: Classifier. `:pricegroups` (default) is the paper's two-stage
+  classifier with price groups (Section 4.1): a price stage with G price groups gives
+  p̂, then the demand stage classifies products into K nests. `:kmeans` / `:em` is the
+  earlier reduced-form classifier (one linear first stage for price), kept for the
+  earlier versions of the paper.
+- `G::Int`: Number of price groups (`:pricegroups`). `0` (default) chooses G by
+  10-fold cross-validation on products over `G_range`.
+- `G_range::UnitRange{Int}`: Values of G in the price-stage cross-validation (default `1:8`;
+  the elbow uses G ≥ 2).
+- `K::Int`: Number of nests. `0` (default) chooses K by the paper's rule (`k_selection`).
+- `K_range::UnitRange{Int}`: Values of K classified on the full sample (default `1:10`).
+- `K_cv_range::UnitRange{Int}`: Values of K in the demand-stage cross-validation
+  (default `1:8`; the elbow uses K ≥ 2).
+- `k_selection::Symbol`: How K (and G) are chosen when not fixed.
+  `:out_of_sample_elbow` (default, the paper): elbow of the held-out MSE of a
+  cross-validation on products; `:in_sample_elbow`: elbow of the full-sample SSR over
+  `K_range` (faster; G must then be given).
+- `cv_folds::Int`, `fold_seed::Int`: Product folds (default 10 folds, seed 20261110, the
+  paper's folds).
+- `n_starts::Int`: Floor of the number of random starts (default `2000`); the number used
+  is max(G(P+M)·50, n_starts).
+- `n_kmeans::Int`: k-means starting partitions per stage and G or K. `-1` (default) uses
+  the method's default: 100 for `:pricegroups`, 0 for the reduced-form classifier.
+- `pg_nsim::Int`: TESTING ONLY. If > 0, number of random starts instead of the rule.
+- `tol::Float64`, `max_iter::Int`: EM tolerance and iterations (reduced-form classifier).
+- `intercept_type::Symbol`: Intercepts in the second step — `:market`, `:baseline`, or `:none`.
 - `group_dummies_utility::Bool`: Include K-1 group dummies in utility (default `false`).
 - `verbose::Bool`: Print progress information (default `true`).
 """
@@ -56,32 +73,73 @@ mutable struct DDNLOptions
     max_iter::Int
     n_starts::Int
     n_kmeans::Int
-    k_selection::Symbol
-    cv_folds::Int
     method::Symbol
     intercept_type::Symbol
     group_dummies_utility::Bool
     verbose::Bool
+    G::Int
+    G_range::UnitRange{Int}
+    K::Int
+    K_cv_range::UnitRange{Int}
+    k_selection::Symbol
+    cv_folds::Int
+    fold_seed::Int
+    pg_nsim::Int
 end
 
 function DDNLOptions(;
-    K_range = 2:10,
+    K_range = 1:10,
     tol = 1e-5,
     max_iter = 1000,
     n_starts = 2000,
-    n_kmeans = 0,
-    k_selection = :in_sample_elbow,
-    cv_folds = 10,
-    method = :kmeans,
+    n_kmeans = -1,
+    method = :pricegroups,
     intercept_type = :market,
     group_dummies_utility = false,
-    verbose = true
+    verbose = true,
+    G = 0,
+    G_range = 1:8,
+    K = 0,
+    K_cv_range = 1:8,
+    k_selection = :out_of_sample_elbow,
+    cv_folds = 10,
+    fold_seed = 20261110,
+    pg_nsim = 0
 )
-    @assert k_selection in (:in_sample_elbow, :out_of_sample_elbow) "k_selection must be :in_sample_elbow or :out_of_sample_elbow"
-    @assert method in (:kmeans, :em) "method must be :kmeans or :em"
+    @assert method in (:pricegroups, :kmeans, :em) "method must be :pricegroups, :kmeans or :em"
     @assert intercept_type in (:market, :baseline, :none) "intercept_type must be :market, :baseline, or :none"
-    DDNLOptions(K_range, tol, max_iter, n_starts, n_kmeans, k_selection, cv_folds,
-                method, intercept_type, group_dummies_utility, verbose)
+    @assert k_selection in (:in_sample_elbow, :out_of_sample_elbow) "k_selection must be :in_sample_elbow or :out_of_sample_elbow"
+    DDNLOptions(K_range, tol, max_iter, n_starts, n_kmeans, method,
+                intercept_type, group_dummies_utility, verbose,
+                G, G_range, K, K_cv_range, k_selection, cv_folds, fold_seed, pg_nsim)
+end
+
+"""
+    PriceStageResult
+
+Price stage of the two-stage classifier (`method = :pricegroups`).
+
+# Fields
+- `G::Int`: Number of price groups.
+- `groups::Vector{Int}`: Price group of each product (1..G, ordered by mean log price).
+- `gamma::Matrix{Float64}`: G × P slopes on w = (X, Z).
+- `kappa::Matrix{Float64}`: G × M price-group × market intercepts (NaN if the group has
+  no product sold in the market).
+- `ssr::Float64`: Sum of squared residuals of log price.
+- `p_hat::Vector{Float64}`: Fitted log price (length J·M; NaN where the product is not sold).
+- `r2::Float64`: R² of log price on p̂.
+- `n_within::Int`, `n_runs::Int`: Starts within 0.1% of the best SSR, and starts run.
+"""
+mutable struct PriceStageResult
+    G::Int
+    groups::Vector{Int}
+    gamma::Matrix{Float64}
+    kappa::Matrix{Float64}
+    ssr::Float64
+    p_hat::Vector{Float64}
+    r2::Float64
+    n_within::Int
+    n_runs::Int
 end
 
 """
@@ -178,6 +236,9 @@ Complete output from the `ddnl()` pipeline.
   statistics under `pooled_*`; see `elasticity_summary`.
 - `optimal_k::Int`: Selected number of groups.
 - `group_labels::Vector{Int}`: Final product-to-group assignments (J × 1).
+- `price_stage`: `PriceStageResult` (`:pricegroups`), or `nothing`.
+- `cv`: Cross-validation results (`NamedTuple` with `price`, `demand`, `G_selection`
+  and `folds`), or `nothing` when G and K were not chosen by cross-validation.
 """
 mutable struct DDNLResult
     data::DDNLData
@@ -190,4 +251,6 @@ mutable struct DDNLResult
     elasticity_summary::NamedTuple
     optimal_k::Int
     group_labels::Vector{Int}
+    price_stage::Union{Nothing,PriceStageResult}
+    cv::Union{Nothing,NamedTuple}
 end

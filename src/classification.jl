@@ -284,7 +284,7 @@ function classify(data::DDNLData, opts::DDNLOptions, K::Int)
 
     # X and Z matching paper's global vars (lines 161-162, built with market_fe)
     X_full = hcat(mfe, data.X, data.prices)         # [MFE, exo_chars, price]
-    Z_full = hcat(mfe, data.X, data.Z)              # [MFE, exo_chars, price_IVs]
+    Z_full = hcat(mfe, data.X, data.Z)        # [MFE, exo_chars, price_IVs]
     p_hat = price_first_stage(X_full, Z_full, J, M)
 
     # X_hat = [common_columns(X, Z), p_hat] = [MFE, exo_chars, p_hat]
@@ -296,7 +296,7 @@ function classify(data::DDNLData, opts::DDNLOptions, K::Int)
     P_paper = Q_x + 1
     n_adaptive = max(K * (P_paper + M) * 50, opts.n_starts)
     n_random = n_adaptive
-    n_km = opts.n_kmeans
+    n_km = max(opts.n_kmeans, 0)   # -1 = method default: no k-means starts in the reduced-form classifier
     Nsim = n_random + n_km
 
     # Pre-generate all initial conditions

@@ -5,51 +5,68 @@
 using DataFrames, Statistics
 
 """
-    gandhi_houde_iv(df::DataFrame, characteristics::Vector{Symbol}, market_col::Symbol, product_col::Symbol)
+    gandhi_houde_iv(df::DataFrame, characteristics::Vector{Symbol}, market_col::Symbol, product_col::Symbol;
+                    brand_col::Union{Nothing,Symbol} = nothing)
 
-Construct Gandhi-Houde (GH) instruments for each product-market observation.
+Construct Gandhi-Houde (GH) differentiation instruments for each product-market observation.
 
-For each characteristic `x` and market `m`, the GH instrument for product `j` is:
+The instrument averages over the products of competing brands in the same market:
 
-    GH_{j,x,m} = (1/J_m) * Σ_{k in m} (x_j - x_k)²
+    GH_{j,x,m} = (1/(J_m - J_{b(j),m})) * Σ_{k in m, b(k) ≠ b(j)} (x_j - x_k)²,
 
-This equals the mean squared deviation of product j's characteristic from all products
-in the same market, capturing differentiation from competitors.
+and is 0 if no other brand is sold in the market. This is the specification of the paper,
+with `brand_col` the column of brands. With `brand_col = nothing`, each product is its own
+brand, so the average runs over the other products in the market:
+
+    GH_{j,x,m} = (1/(J_m - 1)) * Σ_{k in m, k ≠ j} (x_j - x_k)².
+
+The rows of `df` should be the products sold in each market.
 
 # Arguments
 - `df::DataFrame`: Panel data with product-market observations.
 - `characteristics::Vector{Symbol}`: Column names of characteristics to instrument (e.g., `[:log_unit_size, :log_quantity]`).
 - `market_col::Symbol`: Column identifying markets.
 - `product_col::Symbol`: Column identifying products.
+- `brand_col`: Column identifying brands (or firms); `nothing` treats each product as its own brand.
 
 # Returns
 - `Matrix{Float64}`: N × length(characteristics) instrument matrix, where N = nrow(df).
 """
 function gandhi_houde_iv(df::DataFrame, characteristics::Vector{Symbol},
-                         market_col::Symbol, product_col::Symbol)
+                         market_col::Symbol, product_col::Symbol;
+                         brand_col::Union{Nothing,Symbol} = nothing)
     n = nrow(df)
-    n_chars = length(characteristics)
-    Z = zeros(n, n_chars)
+    Z = zeros(n, length(characteristics))
 
-    markets = unique(df[!, market_col])
-
-    for mkt in markets
-        mask = df[!, market_col] .== mkt
-        idx = findall(mask)
+    for mkt in unique(df[!, market_col])
+        idx = findall(df[!, market_col] .== mkt)
         J_m = length(idx)
         J_m <= 1 && continue
+        brands = brand_col === nothing ? nothing : df[idx, brand_col]
 
         for (c, char) in enumerate(characteristics)
-            x = df[idx, char]
-            # Sum of squared values and sum of values in this market
+            x = Float64.(df[idx, char])
             sum_x = sum(x)
-            sum_x_sq = sum(x .^ 2)
-
-            for (i, row_idx) in enumerate(idx)
-                x_j = x[i]
-                # GH_iv = (sum_x_sq - 2*sum_x*x_j + J_m*x_j^2) / J_m
-                # This is the mean squared deviation from x_j to all products in market
-                Z[row_idx, c] = (sum_x_sq - 2.0 * sum_x * x_j + J_m * x_j^2) / J_m
+            sum_x_sq = sum(abs2, x)
+            if brands === nothing
+                # each product is its own brand: average over the other J_m - 1 products
+                # (the term k = j is zero, so only the divisor changes)
+                for (i, row_idx) in enumerate(idx)
+                    Z[row_idx, c] = (sum_x_sq - 2.0 * sum_x * x[i] + J_m * x[i]^2) / (J_m - 1)
+                end
+            else
+                # sums over the products of each brand in the market
+                bsum = Dict{eltype(brands),Tuple{Float64,Float64,Int}}()
+                for (i, b) in enumerate(brands)
+                    s1, s2, nb = get(bsum, b, (0.0, 0.0, 0))
+                    bsum[b] = (s1 + x[i], s2 + x[i]^2, nb + 1)
+                end
+                for (i, row_idx) in enumerate(idx)
+                    s1b, s2b, nb = bsum[brands[i]]
+                    n_comp = J_m - nb
+                    Z[row_idx, c] = n_comp > 0 ?
+                        ((sum_x_sq - s2b) - 2.0 * x[i] * (sum_x - s1b) + n_comp * x[i]^2) / n_comp : 0.0
+                end
             end
         end
     end
@@ -97,36 +114,4 @@ function hausman_iv(df::DataFrame, price_col::Symbol, product_col::Symbol, marke
     end
 
     return Z
-end
-
-"""
-    build_instruments(df, characteristics, price_col, product_col, market_col; iv_type=:GH)
-
-Deprecated. Use `gandhi_houde_iv` or `hausman_iv` directly and pass the resulting
-matrix as `Z` to `DDNLData`.
-
-# Example (new API)
-```julia
-Z = gandhi_houde_iv(df, [:log_size, :log_qty], :market_id, :product_id)
-data = DDNLData(Y, X, prices, shares, product_id, market_id, Z, J, M, P)
-```
-"""
-function build_instruments(df::DataFrame;
-                           characteristics::Vector{Symbol} = Symbol[],
-                           iv_type::Symbol = :GH,
-                           price_col::Symbol = :log_price,
-                           product_col::Symbol = :product_id,
-                           market_col::Symbol = :market_id)
-    @warn "build_instruments is deprecated. Use gandhi_houde_iv() or hausman_iv() directly and pass the result as Z to DDNLData."
-    if iv_type == :GH
-        if isempty(characteristics)
-            error("Gandhi-Houde instruments require specifying `characteristics`.")
-        end
-        return gandhi_houde_iv(df, characteristics, market_col, product_col)
-    elseif iv_type == :hausman
-        z = hausman_iv(df, price_col, product_col, market_col)
-        return reshape(z, :, 1)
-    else
-        error("Unknown iv_type: $(iv_type)")
-    end
 end

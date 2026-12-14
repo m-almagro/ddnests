@@ -151,6 +151,7 @@ println("Running DDNL pipeline (K_range=2:6)...\n")
 result = ddnl(data;
     K_range=2:6,
     n_starts=500,
+    G=1,                       # one price group: common price-stage slopes, market intercepts
     k_selection=:in_sample_elbow,
     verbose=true
 )
