@@ -9,8 +9,8 @@
 # ddnests (this repository) is the ONE source of the package code. The
 # replication repo (github.com/m-almagro/DataDrivenNests_Replication) carries a
 # copy under Package/DataDrivenNests, named DataDrivenNests for the paper. This
-# script generates that copy: src/, test/, examples/, README.md, Project.toml
-# and LICENSE, with the module renamed ddnests -> DataDrivenNests (URLs
+# script generates that copy: src/, test/, examples/, README.md, Project.toml,
+# LICENSE and .gitignore, with the module renamed ddnests -> DataDrivenNests (URLs
 # of this repository are left alone). Nothing else changes, so the two copies
 # run identical code. Edit the package HERE, then re-run this script.
 # ---------------------------------------------------------------------------
@@ -36,7 +36,8 @@ done
 rename "$SRC/README.md"    "$OUT/README.md"
 rename "$SRC/Project.toml" "$OUT/Project.toml"
 cp "$SRC/LICENSE" "$OUT/LICENSE"
-REV="$(git -C "$SRC" rev-parse --short HEAD)$([ -z "$(git -C "$SRC" status --porcelain -- src test examples README.md Project.toml LICENSE)" ] || echo '+local changes')"
+cp "$SRC/.gitignore" "$OUT/.gitignore"
+REV="$(git -C "$SRC" rev-parse --short HEAD)$([ -z "$(git -C "$SRC" status --porcelain -- src test examples README.md Project.toml LICENSE .gitignore)" ] || echo '+local changes')"
 cat > "$OUT/MIRROR.md" <<EOF
 # Generated copy -- do not edit here
 
