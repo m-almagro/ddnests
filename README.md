@@ -70,6 +70,15 @@ the pipeline's files (`code/julia/2b_classifier_pricegroups.jl`,
 On 2026-12-14 all 30 checks passed (Julia 1.11.6, 7 threads; about 2 hours, most
 of it the demand stage at K = 8..10).
 
+The nest labels are renamed to the pipeline's reference,
+`crosswalks/nest_label_reference.csv` of the replication repository (used by
+`2b_classifier_pricegroups.jl` since 2026-12-13). Outside that repository, set
+`DDNL_LABEL_REF` to the file or `DDNL_REPLICATION_DIR` to the repository. Renaming
+does not change any partition. The reference equals the paper's
+`classification_results_pricegroups.csv` for every K (checked on 2026-12-16), so
+step 2 compares the same labels as the 2026-12-14 run, which renamed to the
+earlier reference `classification_results.csv`.
+
 **Earlier reduced-form classifier.** `examples/legacy_reduced_form/` keeps the
 checks of the reduced-form classifier (`method = :kmeans`) against the earlier
 versions of the paper. Given the same nests, the package reproduces that second

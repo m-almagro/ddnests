@@ -19,8 +19,8 @@
 #
 # Port of the replication pipeline, function by function:
 #   code/julia/functions_pricegroups.jl      (pg_* functions below)
-#   code/julia/3_group_classifier_pricegroups.jl (price_stage, demand_stage, classify_pricegroups)
-#   code/julia/4f_cv_pricegroups.jl          (cv_folds, cv_price, cv_demand, select_g, select_k_cv)
+#   code/julia/2b_classifier_pricegroups.jl  (price_stage, demand_stage, classify_pricegroups)
+#   code/julia/2a_cv_pricegroups.jl          (cv_folds, cv_price, cv_demand, select_g, select_k_cv)
 # Same random seeds, so the package reproduces the pipeline's partitions exactly.
 # ============================================================================
 
@@ -463,7 +463,7 @@ _nsim(G, P, M, opts) = G == 1 ? 1 : (opts.pg_nsim > 0 ? opts.pg_nsim : pg_nsim_r
 _nkmeans(opts) = opts.n_kmeans < 0 ? 100 : opts.n_kmeans
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Full-sample classifier (3_group_classifier_pricegroups.jl)
+# Full-sample classifier (2b_classifier_pricegroups.jl)
 # ─────────────────────────────────────────────────────────────────────────────
 
 """
@@ -541,7 +541,7 @@ function classify_pricegroups(data::DDNLData, opts::DDNLOptions; G::Int,
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Product-fold cross-validation (4f_cv_pricegroups.jl)
+# Product-fold cross-validation (2a_cv_pricegroups.jl)
 # ─────────────────────────────────────────────────────────────────────────────
 
 """

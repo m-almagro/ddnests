@@ -8,7 +8,8 @@
 #
 #   1. Price stage at G = 4 (all starts of the paper's rule)
 #        vs price_groups_pricegroups.csv, p_hat_pricegroups.csv, max_iter_done_pricegroups.csv
-#   2. Demand stage at K = 1..10, labels renamed to classification_results.csv
+#   2. Demand stage at K = 1..10, labels renamed to the pipeline's nest-label reference
+#        (crosswalks/nest_label_reference.csv of the replication repository)
 #        vs classification_results_pricegroups.csv, max_iter_done_pricegroups.csv
 #   3. G* and K* from the pipeline's cross-validation results (cv_oos_products_pricegroups/)
 #        vs cv_g_selection_pricegroups.csv, cv_k_selection_products_pricegroups.csv
@@ -22,7 +23,9 @@
 # TO RUN (from the ddnests folder):
 #   julia --project=. -t 7 examples/validate_pricegroups.jl
 # Environment: DDNL_DATA_DIR (default ~/Dropbox/data_driven_nests_data/Nielsen/data_replication),
-#   VALIDATE_CV_FOLD (default 0 = skip step 5), VALIDATE_MAX_K (default 10).
+#   VALIDATE_CV_FOLD (default 0 = skip step 5), VALIDATE_MAX_K (default 10),
+#   DDNL_LABEL_REF (nest-label reference; default crosswalks/nest_label_reference.csv of the
+#   replication repository, see LABEL_REF below).
 # ============================================================================
 
 using Pkg
@@ -37,6 +40,22 @@ const CV_DIR = joinpath(DATA_DIR, "cv_oos_products_pricegroups")
 const CV_FOLD = parse(Int, get(ENV, "VALIDATE_CV_FOLD", "0"))
 const MAX_K = parse(Int, get(ENV, "VALIDATE_MAX_K", "10"))
 dpath(f) = joinpath(DATA_DIR, f)
+# Nest-label reference: the pipeline (2b_classifier_pricegroups.jl) renames the baseline nests
+# to crosswalks/nest_label_reference.csv of the replication repository (since 2026-12-13;
+# at K = 4: 1 Regular/Lager, 2 Light Beer, 3 Special/Craft, 4 Boutique Craft). Renaming only:
+# the partitions do not depend on it. Looked up in DDNL_LABEL_REF, then in the repository that
+# contains this package (Package/DataDrivenNests), then in DDNL_REPLICATION_DIR.
+function label_ref_path()
+    haskey(ENV, "DDNL_LABEL_REF") && return ENV["DDNL_LABEL_REF"]
+    cands = [joinpath(@__DIR__, "..", "..", "..", "crosswalks", "nest_label_reference.csv")]
+    haskey(ENV, "DDNL_REPLICATION_DIR") &&
+        push!(cands, joinpath(ENV["DDNL_REPLICATION_DIR"], "crosswalks", "nest_label_reference.csv"))
+    i = findfirst(isfile, cands)
+    i === nothing && error("Nest-label reference not found. Set DDNL_LABEL_REF to " *
+        "crosswalks/nest_label_reference.csv of the replication repository, or DDNL_REPLICATION_DIR to that repository.")
+    return cands[i]
+end
+const LABEL_REF = label_ref_path()
 
 checks = Tuple{String,Bool,String}[]
 check(name, ok, detail="") = (push!(checks, (name, ok, detail)); println(ok ? "  ✓ " : "  ✗ ", name, isempty(detail) ? "" : "  ($detail)"))
@@ -70,7 +89,8 @@ println("J = $J, M = $M, product-market observations = $(count(!=(0), data.Y))")
 
 mid = DataFrame(CSV.File(dpath("max_iter_done_pricegroups.csv")))
 cls_paper = sort(DataFrame(CSV.File(dpath("classification_results_pricegroups.csv"))), :product)
-ref = sort(DataFrame(CSV.File(dpath("classification_results.csv"))), :product)
+ref = sort(DataFrame(CSV.File(LABEL_REF)), :product)
+println("Nest-label reference: ", normpath(LABEL_REF))
 
 # --------------------------------------------------------------------------
 # 1. Price stage
@@ -92,7 +112,7 @@ check("p̂ = p_hat_pricegroups.csv", dmax < 1e-8, @sprintf("max abs difference %
 # --------------------------------------------------------------------------
 # 2. Demand stage
 # --------------------------------------------------------------------------
-println("\n[2] Demand stage, K = 1..$MAX_K (labels renamed to classification_results.csv)")
+println("\n[2] Demand stage, K = 1..$MAX_K (labels renamed to the nest-label reference)")
 refs = Dict(K => Vector{Int}(ref[!, Symbol("group_k$K")]) for K in 2:MAX_K if hasproperty(ref, Symbol("group_k$K")))
 t = time()
 _, cls = classify_pricegroups(data, opts; G=4, K_range=1:MAX_K, references=refs)
